@@ -15,6 +15,8 @@ Specify the location set in the `log_location` parameter in the `[datastore]` se
 
 The compacted data is assembled in a temporary working directory that the command creates next to `dblogdir`, on the same filesystem, and finally renames onto `dblogdir`. The location of this working directory cannot be changed, so the free space required for compaction must be available on the filesystem that holds `dblogdir`.
 
+The sort in the compaction also writes intermediate files, under `dblogdir` by default; see `--sort-work-dir`.
+
 Options that are valid only for other subcommands are ignored if specified.
 
 Options:
@@ -25,7 +27,16 @@ Options:
     * Even in dry-run mode the temporary directory (created next to `dblogdir`, on the same filesystem) is populated with the compacted pwal, so it requires free space comparable to a real run on the `dblogdir` filesystem, except for blob data, which is not copied in dry-run mode; the temporary directory is removed on completion.
     * Exception: the startup preparation that `tglogutil` performs is applied even in dry-run mode. Specifically, if `dblogdir` uses an older supported format its manifest file is migrated to the current format, and if the compaction catalog file is missing it is created (this can happen even for a current-format `dblogdir`). Everything else in `dblogdir` is left unchanged.
 * `--thread-num=<number>`
-    * Number (default `1`) of concurrent processing thread of reading log files
+    * Number of threads of the sort (default `8`)
+    * Each thread uses a buffer of the size given by `--sort-arena-size-mb`, so the sort uses about `thread-num` × `sort-arena-size-mb` MiB of memory (about 2 GiB with the defaults)
+* `--sort-arena-size-mb=<number>`
+    * Size in MiB of the buffer of each thread of the sort, from 1 to 4096 (default `256`)
+* `--sort-work-dir=<path>`
+    * Existing directory under which the sort creates its working directory `sorting-XXXXXX` (default: `dblogdir`)
+    * The sort writes its intermediate sorted files there. They require free space comparable to the size of the log data, and up to about twice that when the number of sorted files exceeds `--sort-merge-fanin` and they are merged in several passes.
+    * The working directory is removed when the sort ends, but may be left behind if the command crashes; remove it manually in that case.
+* `--sort-merge-fanin=<number>`
+    * Number of sorted files that the sort merges at once, at least 2 (default `128`)
 * `--verbose=<bool>`
     * Verbose mode (default `false`)
 * `--make-backup=<bool>`
