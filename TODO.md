@@ -90,6 +90,8 @@
       リンクの、転送時の検知 (build-rdma/)。
 - [ ] R7-5 tglogsender の main() (src/limestone/logsender/) と、ビルドとインストールの設定。
       完了の条件: 引数と環境変数の誤りで、0 以外で終わる。RDMA 無効のビルドでの扱いを決めて確かめる。
+      あわせて決める: RDMA ライブラリの、送信の最後に ACK を待つ時間 (初期化パラメータ
+      send_flush_timeout_ms。既定は I/O タイムアウトと同じ) を、tglogsender へ環境変数で渡す手段が要るか。
 - [ ] R7-6 節目: フルスイート (build/、build-rdma/)。clang-tidy。コメントの英訳。PR。
 
 ### R8. 起動処理 [ ]
