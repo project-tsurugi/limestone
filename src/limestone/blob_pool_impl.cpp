@@ -154,6 +154,15 @@ blob_id_type blob_pool_impl::duplicate_data(blob_id_type reference) {
 
     // Create a hard link to the source file
     file_ops_->create_hard_link(existing_path, link_path, ec);
+    if (ec == boost::system::errc::file_exists) {
+        // A file at the position of a BLOB ID that has just been generated is referenced from nowhere.
+        // Replace it, as the paths that write a file overwrite it.
+        file_ops_->remove(link_path, ec);
+        if (ec) {
+            LOG_AND_THROW_BLOB_EXCEPTION("Failed to remove the existing file at the destination of the hard link: " + link_path.string(), ec.value());
+        }
+        file_ops_->create_hard_link(existing_path, link_path, ec);
+    }
     if (ec) {
         LOG_AND_THROW_BLOB_EXCEPTION("Failed to create hard link from " + existing_path.string() + " to " + link_path.string(), ec.value());
     }

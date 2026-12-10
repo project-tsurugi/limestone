@@ -1576,6 +1576,125 @@ TEST_F(blob_pool_impl_test, duplicate_data_hard_link_failure) {
     ASSERT_EQ(*blob_ids.begin(), original_id);
 }
 
+// duplicate_data succeeds even if an unreferenced BLOB file is left at the position of the generated BLOB ID.
+// The leftover file is replaced with a hard link to the source.
+TEST_F(blob_pool_impl_test, duplicate_data_replaces_leftover_file) {
+    std::string data = "test data";
+    blob_id_type original_id = pool_->register_data(data);
+
+    // Put a file at the position of the BLOB ID to be generated next
+    blob_id_type leftover_id = original_id + 1;
+    boost::filesystem::path leftover_path = resolver_->resolve_path(leftover_id);
+    boost::filesystem::create_directories(leftover_path.parent_path());
+    {
+        std::ofstream leftover(leftover_path.string(), std::ios::binary);
+        leftover << "leftover";
+    }
+    ASSERT_TRUE(boost::filesystem::exists(leftover_path));
+
+    blob_id_type duplicate_id = pool_->duplicate_data(original_id);
+    ASSERT_EQ(duplicate_id, leftover_id);
+
+    // The leftover file now has the same inode as the source
+    boost::filesystem::path original_path = resolver_->resolve_path(original_id);
+    struct stat original_stat{};
+    struct stat duplicate_stat{};
+    ASSERT_EQ(stat(original_path.c_str(), &original_stat), 0);
+    ASSERT_EQ(stat(leftover_path.c_str(), &duplicate_stat), 0);
+    EXPECT_EQ(original_stat.st_ino, duplicate_stat.st_ino);
+
+    // Its content is that of the source
+    std::ifstream duplicated(leftover_path.string(), std::ios::binary);
+    std::string content((std::istreambuf_iterator<char>(duplicated)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(content, data);
+
+    // The content of the source is unchanged
+    std::ifstream original(original_path.string(), std::ios::binary);
+    std::string original_content((std::istreambuf_iterator<char>(original)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(original_content, data);
+
+    // Both BLOB IDs are registered in the pool
+    const auto& blob_ids = pool_->get_blob_ids();
+    ASSERT_EQ(blob_ids.size(), 2);
+    ASSERT_NE(std::find(blob_ids.begin(), blob_ids.end(), original_id), blob_ids.end());
+    ASSERT_NE(std::find(blob_ids.begin(), blob_ids.end(), duplicate_id), blob_ids.end());
+}
+
+// If the leftover file cannot be removed, duplicate_data throws and registers nothing. The leftover file is unchanged.
+TEST_F(blob_pool_impl_test, duplicate_data_fails_if_leftover_file_cannot_be_removed) {
+    class fail_on_remove_ops : public real_file_operations {
+    public:
+        void remove(const boost::filesystem::path& path, boost::system::error_code& ec) override {
+            ec = boost::system::errc::make_error_code(boost::system::errc::permission_denied);
+        }
+    } custom_ops;
+
+    std::string data = "test data";
+    blob_id_type original_id = pool_->register_data(data);
+
+    boost::filesystem::path leftover_path = resolver_->resolve_path(original_id + 1);
+    boost::filesystem::create_directories(leftover_path.parent_path());
+    {
+        std::ofstream leftover(leftover_path.string(), std::ios::binary);
+        leftover << "leftover";
+    }
+
+    pool_->set_file_operations(custom_ops);
+
+    EXPECT_THROW_WITH_PARTIAL_MESSAGE(
+        (void) pool_->duplicate_data(original_id),
+        limestone_blob_exception,
+        "Failed to remove the existing file"
+    );
+
+    std::ifstream remaining(leftover_path.string(), std::ios::binary);
+    std::string content((std::istreambuf_iterator<char>(remaining)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(content, "leftover");
+
+    const auto& blob_ids = pool_->get_blob_ids();
+    ASSERT_EQ(blob_ids.size(), 1);
+    ASSERT_EQ(*blob_ids.begin(), original_id);
+}
+
+// If creating the hard link fails after the leftover file is removed, duplicate_data throws and registers nothing.
+TEST_F(blob_pool_impl_test, duplicate_data_fails_if_hard_link_fails_after_removing_leftover_file) {
+    class fail_on_second_create_hard_link_ops : public real_file_operations {
+    public:
+        void create_hard_link(const boost::filesystem::path& target, const boost::filesystem::path& link, boost::system::error_code& ec) override {
+            ++call_count;
+            if (call_count >= 2) {
+                ec = boost::system::errc::make_error_code(boost::system::errc::permission_denied);
+                return;
+            }
+            real_file_operations::create_hard_link(target, link, ec);
+        }
+        int call_count = 0;
+    } custom_ops;
+
+    std::string data = "test data";
+    blob_id_type original_id = pool_->register_data(data);
+
+    boost::filesystem::path leftover_path = resolver_->resolve_path(original_id + 1);
+    boost::filesystem::create_directories(leftover_path.parent_path());
+    {
+        std::ofstream leftover(leftover_path.string(), std::ios::binary);
+        leftover << "leftover";
+    }
+
+    pool_->set_file_operations(custom_ops);
+
+    EXPECT_THROW_WITH_PARTIAL_MESSAGE(
+        (void) pool_->duplicate_data(original_id),
+        limestone_blob_exception,
+        "Failed to create hard link"
+    );
+    EXPECT_EQ(custom_ops.call_count, 2);
+
+    const auto& blob_ids = pool_->get_blob_ids();
+    ASSERT_EQ(blob_ids.size(), 1);
+    ASSERT_EQ(*blob_ids.begin(), original_id);
+}
+
 TEST_F(blob_pool_impl_test, release_success) {
     // Register some BLOBs
     blob_id_type id1 = pool_->register_data("test data 1");
