@@ -1,5 +1,5 @@
 /*
- * Copyright 2022-2026 Project Tsurugi.
+ * Copyright 2026-2026 Project Tsurugi.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -60,7 +60,7 @@ struct log_transfer_mode_parse_result {
  * @brief Validates the string of the given mode and converts it into a log_transfer_mode.
  *
  * - Not given (std::nullopt): none.
- * - "replication-tcp": replication_tcp。
+ * - "replication-tcp": replication_tcp.
  * - "replication-rdma", "remote-recovery-rdma": accepted only on a build with RDMA support.
  * - Others (including the empty string): failure.
  *

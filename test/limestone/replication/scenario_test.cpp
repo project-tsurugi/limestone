@@ -149,12 +149,22 @@ protected:
         // The child process (tgreplica) reads the settings from the environment variables. setenv cannot be called
         // after fork, so the environment variables and the arguments given to the child process are built before
         // fork
-        std::vector<std::string> child_environment{};
+        // Even if this process has variables of the same names, the child process gets the values given here
+        // (getenv returns the first matching entry)
+        std::string const mode_name{"TSURUGI_LOG_TRANSFER_MODE="};
+        std::string const endpoint_name{"TSURUGI_TCP_ENDPOINT="};
+        std::vector<std::string> child_environment{
+            mode_name + log_transfer_environment_.log_transfer_mode.value(),
+            endpoint_name + log_transfer_environment_.tcp_endpoint.value(),
+        };
         for (char** entry = environ; *entry != nullptr; ++entry) {
-            child_environment.emplace_back(*entry);
+            std::string inherited{*entry};
+            if (inherited.compare(0, mode_name.size(), mode_name) == 0
+                || inherited.compare(0, endpoint_name.size(), endpoint_name) == 0) {
+                continue;
+            }
+            child_environment.push_back(std::move(inherited));
         }
-        child_environment.emplace_back("TSURUGI_LOG_TRANSFER_MODE=" + log_transfer_environment_.log_transfer_mode.value());
-        child_environment.emplace_back("TSURUGI_TCP_ENDPOINT=" + log_transfer_environment_.tcp_endpoint.value());
         std::vector<char*> child_envp{};
         for (std::string& entry : child_environment) {
             child_envp.push_back(entry.data());

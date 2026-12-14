@@ -97,6 +97,7 @@ TEST_F(replication_flag_test, async_both_flags_enabled) {
 
 // The size of the send buffer is not referred to unless the mode is RDMA replication (even if the value is invalid)
 TEST_F(replication_flag_test, rdma_is_disabled_without_rdma_mode) {
+    log_transfer_environment_.rdma_replication_buffer_size_mb = "abc";
     datastore_impl ds;
     EXPECT_FALSE(ds.is_rdma_enabled());
     EXPECT_FALSE(ds.rdma_slot_count().has_value());
