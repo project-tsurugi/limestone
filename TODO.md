@@ -38,19 +38,21 @@
 - [x] 統合ブランチへ master を取り込む (merge commit)。
 - [x] R9 の作業ブランチを切り、本ファイルを最初のコミットにする。
 
-### R6. RDMA ライブラリ側の作業 [ ]
+### R6. RDMA ライブラリ側の作業 [x]
 
 設計メモ 7 節の順 3。limestone の変更はない。最初に行う。
 
-- [ ] RDMA ライブラリ側の作業の完了待ち。
-- [ ] 完了後、~/opt へ入れ直し、build-rdma/ を作り直して、既存のフルスイートが通ることを確かめる。
+- [x] RDMA ライブラリ側の作業の完了待ち。
+- [x] 完了後、~/opt へ入れ直し、build-rdma/ を作り直して、既存のフルスイートが通ることを確かめる。
 
-### R9. 環境変数の改名と、モードの環境変数の導入 [ ]
+メモ: 2026-12-14 に、入れ直した RDMA ライブラリで build-rdma/ を作り直し、フルスイートが通った (134 件、失敗 0)。
+
+### R9. 環境変数の改名と、モードの環境変数の導入 [~]
 
 設計メモ 3 節、7 節の順 2。環境変数の表は、設計メモ 3 節が全体仕様の表を置き換えたものを正とする。
 
-- [ ] R9-1 旧名と新名の対応表を、今のコードと突き合わせて確定する (コミットなし)。
-- [ ] R9-2 改名 (機械的な置換だけのコミット)。対象は、名前だけが変わる 3 つ:
+- [x] R9-1 旧名と新名の対応表を、今のコードと突き合わせて確定する (コミットなし)。
+- [x] R9-2 改名 (機械的な置換だけのコミット)。対象は、名前だけが変わる 3 つ:
       TSURUGI_REPLICATION_HANDSHAKE_SOCKET → TSURUGI_RDMA_HANDSHAKE_SOCKET、
       TSURUGI_REPLICATION_SERVICE_ID → TSURUGI_RDMA_SERVICE_ID、
       TSURUGI_REPLICATION_ENDPOINT → TSURUGI_TCP_ENDPOINT。src・test・docs・sandbox の全体。
