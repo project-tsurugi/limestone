@@ -152,10 +152,6 @@ void datastore_impl::set_log_transfer_environment_for_test(
     log_transfer_environment_for_test_ = environment;
 }
 
-limestone::internal::log_transfer_environment const& datastore_impl::log_transfer_environment() const noexcept {
-    return log_transfer_environment_;
-}
-
 void datastore_impl::set_file_operations_for_test(limestone::internal::file_operations* ops) noexcept {
     file_ops_for_test_ = ops;
 }

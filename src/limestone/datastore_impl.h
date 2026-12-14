@@ -135,9 +135,6 @@ public:
     static void set_log_transfer_environment_for_test(
         limestone::internal::log_transfer_environment const* environment) noexcept;
 
-    /// @brief この datastore が構築のときに得た、環境変数の値の写しを返す
-    [[nodiscard]] limestone::internal::log_transfer_environment const& log_transfer_environment() const noexcept;
-
     /// @brief sets the settings of the sort other than the threads. The datastore sets the checked values at its
     ///        construction
     void set_sort_settings(std::size_t arena_size_bytes, std::size_t merge_fanin,
