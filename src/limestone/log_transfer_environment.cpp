@@ -36,7 +36,8 @@ log_transfer_environment read_log_transfer_environment() {
     environment.log_transfer_mode = read_environment_variable("TSURUGI_LOG_TRANSFER_MODE");
     environment.rdma_handshake_socket = read_environment_variable("TSURUGI_RDMA_HANDSHAKE_SOCKET");
     environment.rdma_service_id = read_environment_variable("TSURUGI_RDMA_SERVICE_ID");
-    environment.rdma_slots = read_environment_variable("REPLICATION_RDMA_SLOTS");
+    environment.rdma_replication_buffer_size_mb =
+        read_environment_variable("TSURUGI_RDMA_REPLICATION_BUFFER_SIZE_MB");
     environment.tcp_endpoint = read_environment_variable("TSURUGI_TCP_ENDPOINT");
     environment.async_session_close = read_environment_variable("REPLICATION_ASYNC_SESSION_CLOSE");
     environment.async_group_commit = read_environment_variable("REPLICATION_ASYNC_GROUP_COMMIT");

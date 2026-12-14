@@ -117,26 +117,15 @@ TEST_F(replication_config_loader_test, datastore_construction_fails_in_tcp_mode_
     EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception);
 }
 
-// The hybrid configuration (TCP control channel with RDMA data channels) is not
-// provided as a product, so setting REPLICATION_RDMA_SLOTS in TCP mode is a
-// startup error. The check does not depend on the build configuration
-// (ENABLE_RDMA ON/OFF).
-TEST_F(replication_config_loader_test, datastore_construction_fails_in_tcp_mode_with_slots) {
+// tcp モードでは、RDMA の送信バッファの大きさを参照しない (値が不正でも、起動は失敗しない)
+TEST_F(replication_config_loader_test, datastore_construction_ignores_rdma_buffer_size_in_tcp_mode) {
     log_transfer_environment_.log_transfer_mode = "replication-tcp";
     log_transfer_environment_.tcp_endpoint = "tcp://localhost:12345";
-    log_transfer_environment_.rdma_slots = "128";
-    auto conf = make_conf();
-    EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception);
-}
-
-// The check is based on the presence of the env var, so an invalid value is
-// rejected at startup all the same (no silent start as pure TCP).
-TEST_F(replication_config_loader_test, datastore_construction_fails_in_tcp_mode_with_invalid_slots) {
-    log_transfer_environment_.log_transfer_mode = "replication-tcp";
-    log_transfer_environment_.tcp_endpoint = "tcp://localhost:12345";
-    log_transfer_environment_.rdma_slots = "abc";
-    auto conf = make_conf();
-    EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception);
+    for (char const* text : {"4", "abc"}) {
+        log_transfer_environment_.rdma_replication_buffer_size_mb = text;
+        auto conf = make_conf();
+        EXPECT_NO_THROW(limestone::api::datastore_test ds{conf}) << "value: " << text;
+    }
 }
 
 #ifdef LIMESTONE_ENABLE_RDMA
@@ -177,28 +166,32 @@ TEST_F(replication_config_loader_test, datastore_construction_fails_on_invalid_c
     EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception);
 }
 
-TEST_F(replication_config_loader_test, datastore_construction_fails_in_rdma_mode_without_slots) {
+// 送信バッファの大きさの指定がなければ、既定値で起動する
+TEST_F(replication_config_loader_test, datastore_construction_succeeds_in_rdma_mode_without_buffer_size) {
     log_transfer_environment_.log_transfer_mode = "replication-rdma";
     log_transfer_environment_.rdma_handshake_socket = "/tmp/hs.sock";
     log_transfer_environment_.rdma_service_id = "100";
     auto conf = make_conf();
-    EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception);
+    EXPECT_NO_THROW(limestone::api::datastore_test ds{conf});
 }
 
-TEST_F(replication_config_loader_test, datastore_construction_fails_on_invalid_slots_in_rdma_mode) {
+TEST_F(replication_config_loader_test, datastore_construction_fails_on_invalid_buffer_size_in_rdma_mode) {
     log_transfer_environment_.log_transfer_mode = "replication-rdma";
     log_transfer_environment_.rdma_handshake_socket = "/tmp/hs.sock";
     log_transfer_environment_.rdma_service_id = "100";
-    log_transfer_environment_.rdma_slots = "abc";
-    auto conf = make_conf();
-    EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception);
+    for (char const* text : {"abc", "0", ""}) {
+        log_transfer_environment_.rdma_replication_buffer_size_mb = text;
+        auto conf = make_conf();
+        EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception)
+            << "value: '" << text << "'";
+    }
 }
 
-TEST_F(replication_config_loader_test, datastore_construction_succeeds_in_rdma_mode_with_slots) {
+TEST_F(replication_config_loader_test, datastore_construction_succeeds_in_rdma_mode_with_buffer_size) {
     log_transfer_environment_.log_transfer_mode = "replication-rdma";
     log_transfer_environment_.rdma_handshake_socket = "/tmp/hs.sock";
     log_transfer_environment_.rdma_service_id = "100";
-    log_transfer_environment_.rdma_slots = "4";
+    log_transfer_environment_.rdma_replication_buffer_size_mb = "4";
     auto conf = make_conf();
     EXPECT_NO_THROW(limestone::api::datastore_test ds{conf});
 }
@@ -227,7 +220,7 @@ TEST_F(replication_config_loader_test, datastore_construction_fails_without_rdma
         log_transfer_environment_.log_transfer_mode = mode;
         log_transfer_environment_.rdma_handshake_socket = "/tmp/hs.sock";
         log_transfer_environment_.rdma_service_id = "100";
-        log_transfer_environment_.rdma_slots = "4";
+        log_transfer_environment_.rdma_replication_buffer_size_mb = "4";
         auto conf = make_conf();
         EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception) << "mode: " << mode;
     }

@@ -128,7 +128,6 @@ protected:
         log_transfer_environment_.rdma_handshake_socket = server_socket_path_;
         log_transfer_environment_.log_transfer_mode = "replication-rdma";
         log_transfer_environment_.rdma_service_id = "58";
-        log_transfer_environment_.rdma_slots = "4";
     }
 
     void TearDown() override {

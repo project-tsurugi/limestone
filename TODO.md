@@ -75,7 +75,7 @@
       create_channel() の判定を、この印から「tcp モードで、エンドポイントが有効」に変える。R9-3 とは別のコミット。
       完了の条件: 構築の直後は、どのモードでも「ない」。tcp モードの create_channel() が、ready() の前でも
       ログチャネルごとの接続を作る。replication 系のテスト (filter) が、build/ と build-rdma/ で通る。
-- [ ] R9-4 REPLICATION_RDMA_SLOTS → TSURUGI_RDMA_REPLICATION_BUFFER_SIZE_MB。単位 (スロット数 → MiB) と
+- [x] R9-4 REPLICATION_RDMA_SLOTS → TSURUGI_RDMA_REPLICATION_BUFFER_SIZE_MB。単位 (スロット数 → MiB) と
       既定値 (なし → 1) が変わる。「RDMA では必須」「TCP では設定の誤り」の検査は、モードの環境変数に
       役目が移るので外す。
       完了の条件: 値の検査のテスト (既定値、範囲、不正な値)。旧名の grep が 0 件。

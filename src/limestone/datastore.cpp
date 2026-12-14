@@ -145,23 +145,9 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
             throw limestone_exception(exception_type::initialization_failure, err_msg);
         }
         if (repl_result.config.mode() == replication::replication_mode::rdma
-            && !impl_->rdma_slot_count().has_value()) {
-            std::string err_msg =
-                "REPLICATION_RDMA_SLOTS must be set to a valid slot count in RDMA replication mode";
-            LOG_LP(ERROR) << err_msg;
-            throw limestone_exception(exception_type::initialization_failure, err_msg);
-        }
-        // The hybrid configuration (TCP control channel with RDMA data channels)
-        // is not provided as a product, so REPLICATION_RDMA_SLOTS set in TCP mode
-        // is rejected at startup as a misconfiguration (pure TCP or pure RDMA only).
-        // The check uses the presence of the env var, not the parsed value: an
-        // invalid value ("0", "abc", ...) is just as much a misconfiguration and
-        // must not silently start as pure TCP.
-        if (repl_result.config.mode() == replication::replication_mode::tcp
-            && impl_->log_transfer_environment().rdma_slots.has_value()) {
-            std::string err_msg =
-                "REPLICATION_RDMA_SLOTS must not be set in TCP replication mode; "
-                "the hybrid configuration (TCP control channel with RDMA data channels) is not supported";
+            && !impl_->get_rdma_replication_buffer_size_result().ok) {
+            std::string err_msg = "invalid RDMA replication buffer size: "
+                + impl_->get_rdma_replication_buffer_size_result().error_message;
             LOG_LP(ERROR) << err_msg;
             throw limestone_exception(exception_type::initialization_failure, err_msg);
         }

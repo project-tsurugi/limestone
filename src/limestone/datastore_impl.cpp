@@ -718,62 +718,23 @@ std::optional<std::int32_t> datastore_impl::rdma_slot_count() const noexcept {
 }
 
 void datastore_impl::initialize_rdma_slots() {
-    if (!log_transfer_environment_.rdma_slots.has_value()) {
-        LOG_LP(INFO) << "REPLICATION_RDMA_SLOTS: not set; RDMA replication disabled";
+    // 送信バッファの大きさは、rdma モードのレプリケーションでだけ参照する
+    if (replication_config_result_.config.mode() != replication_mode::rdma) {
         return;
     }
-    const char* env_val = log_transfer_environment_.rdma_slots->c_str();
+    rdma_replication_buffer_size_result_ = replication::parse_rdma_replication_buffer_size_mb(
+        log_transfer_environment_.rdma_replication_buffer_size_mb);
+    if (!rdma_replication_buffer_size_result_.ok) {
+        LOG_LP(ERROR) << "Invalid RDMA replication buffer size: " << rdma_replication_buffer_size_result_.error_message;
+        return;
+    }
+    rdma_slot_count_ = static_cast<std::int32_t>(rdma_replication_buffer_size_result_.slot_count);
+    LOG_LP(INFO) << "RDMA replication buffer: " << rdma_slot_count_.value() << " slots (4KB each)";
+}
 
-    bool all_whitespace = true;
-    std::string_view env_view{env_val};
-    for (char ch : env_view) {
-        if (std::isspace(static_cast<unsigned char>(ch)) == 0) {
-            all_whitespace = false;
-            break;
-        }
-    }
-    if (all_whitespace) {
-        LOG_LP(ERROR) << "Invalid REPLICATION_RDMA_SLOTS: whitespace only; RDMA replication disabled";
-        rdma_slot_count_ = std::nullopt;
-        return;
-    }
-
-    char* endptr = nullptr;
-    errno = 0;
-    std::int64_t parsed = std::strtoll(env_val, &endptr, 10);
-    // Check for range errors reported by strtoll
-    if (errno == ERANGE) {
-        LOG_LP(ERROR) << "Invalid REPLICATION_RDMA_SLOTS: out of range; "
-                      << "RDMA replication disabled";
-        rdma_slot_count_ = std::nullopt;
-        return;
-    }
-    // Check if no conversion was performed
-    if (endptr == env_val) {
-        LOG_LP(ERROR) << "Invalid REPLICATION_RDMA_SLOTS: non-numeric value; "
-                      << "RDMA replication disabled";
-        rdma_slot_count_ = std::nullopt;
-        return;
-    }
-    // Check for extra characters after the number
-    if (*endptr != '\0') {
-        LOG_LP(ERROR) << "Invalid REPLICATION_RDMA_SLOTS: trailing characters; "
-                      << "RDMA replication disabled";
-        rdma_slot_count_ = std::nullopt;
-        return;
-    }
-    // ERANGE only covers values outside strtoll's range; the RDMA slot count
-    // must also fit in the 32-bit protocol/configuration field.
-    if (parsed <= 0 || parsed > std::numeric_limits<std::int32_t>::max()) {
-        LOG_LP(ERROR) << "Invalid REPLICATION_RDMA_SLOTS: value must be 1..INT32_MAX; "
-                      << "RDMA replication disabled";
-        rdma_slot_count_ = std::nullopt;
-        return;
-    }
-
-    rdma_slot_count_ = static_cast<std::int32_t>(parsed);
-    LOG_LP(INFO) << "REPLICATION_RDMA_SLOTS: enabled with " << rdma_slot_count_.value()
-                 << " slots (4KB each)";
+const replication::rdma_replication_buffer_size_parse_result&
+datastore_impl::get_rdma_replication_buffer_size_result() const noexcept {
+    return rdma_replication_buffer_size_result_;
 }
 
 bool datastore_impl::establish_rdma_session() {
@@ -783,7 +744,7 @@ bool datastore_impl::establish_rdma_session() {
             << config.mode() << ".";
         return false;
     }
-    // This branch should be unreachable because RDMA mode requires REPLICATION_RDMA_SLOTS
+    // This branch should be unreachable because RDMA mode requires a valid buffer size
     // at startup, but kept for defense.
     if (!rdma_slot_count_.has_value() || rdma_slot_count_.value() <= 0) {
         LOG_LP(ERROR) << "RDMA slot count is not configured.";

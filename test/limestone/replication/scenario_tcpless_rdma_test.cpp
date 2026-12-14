@@ -220,7 +220,7 @@ protected:
 
         log_transfer_environment_.log_transfer_mode = "replication-rdma";
         log_transfer_environment_.rdma_service_id = std::to_string(service_id);
-        log_transfer_environment_.rdma_slots = "1024";
+        log_transfer_environment_.rdma_replication_buffer_size_mb = "4";
     }
 
     void TearDown() override {
@@ -286,7 +286,6 @@ protected:
                 "TSURUGI_LOG_TRANSFER_MODE=" + log_transfer_environment_.log_transfer_mode.value(),
                 "TSURUGI_RDMA_HANDSHAKE_SOCKET=" + server_socket_path_,
                 "TSURUGI_RDMA_SERVICE_ID=" + log_transfer_environment_.rdma_service_id.value(),
-                "REPLICATION_RDMA_SLOTS=" + log_transfer_environment_.rdma_slots.value(),
             });
         ASSERT_TRUE(replica_->started());
         ASSERT_TRUE(replica_->wait_for_log("waiting for the master"))

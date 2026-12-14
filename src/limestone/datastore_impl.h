@@ -337,16 +337,23 @@ public:
     [[nodiscard]] bool is_async_group_commit_enabled() const noexcept;
 
     /**
-     * @brief Checks if RDMA is enabled via the REPLICATION_RDMA_SLOTS environment variable.
-     * @return true if RDMA is enabled.
+     * @brief rdma モードのレプリケーションで、送信バッファの大きさの指定が有効かどうかを返す。
+     * @return 有効なら true。rdma モードのレプリケーションでなければ false
      */
     [[nodiscard]] bool is_rdma_enabled() const noexcept;
 
     /**
-     * @brief Returns the RDMA slot count specified by REPLICATION_RDMA_SLOTS.
-     * @return RDMA slot count if enabled; std::nullopt otherwise.
+     * @brief RDMA のレプリケーションの送信バッファの大きさを、スロット数で返す。
+     * @return is_rdma_enabled() が true ならスロット数。そうでなければ std::nullopt
      */
     [[nodiscard]] std::optional<std::int32_t> rdma_slot_count() const noexcept;
+
+    /**
+     * @brief 送信バッファの大きさの指定 (TSURUGI_RDMA_REPLICATION_BUFFER_SIZE_MB) を読んだ結果を返す。
+     * @return 読んだ結果。rdma モードのレプリケーションでなければ、読んでいないので、ok は false で、理由は空
+     */
+    [[nodiscard]] const replication::rdma_replication_buffer_size_parse_result&
+    get_rdma_replication_buffer_size_result() const noexcept;
 
     /**
      * @brief Get RDMA sender instance if initialized.
@@ -788,9 +795,12 @@ private:
     void generate_hmac_secret_key();
 
     /**
-     * @brief initializes RDMA slot count from the REPLICATION_RDMA_SLOTS environment variable.
+     * @brief rdma モードのレプリケーションのときに、送信バッファの大きさの指定を読んで、スロット数を決める。
      */
     void initialize_rdma_slots();
+
+    // 送信バッファの大きさの指定を読んだ結果。rdma モードのレプリケーションのときだけ読む
+    replication::rdma_replication_buffer_size_parse_result rdma_replication_buffer_size_result_{};
 
     // RDMA sender owned by master for RDMA replication path.
     std::unique_ptr<rdma_sender_base> rdma_sender_{};

@@ -26,6 +26,13 @@ class replication_flag_test : public ::testing::Test {
 protected:
     // datastore へ渡す、環境変数の値の写し (setenv の代わり)
     limestone::testing::test_log_transfer_environment log_transfer_environment_{};
+
+    // rdma モードのレプリケーションの設定にする (ソケットは開かない)
+    void set_rdma_replication_mode() {
+        log_transfer_environment_.log_transfer_mode = "replication-rdma";
+        log_transfer_environment_.rdma_handshake_socket = "/tmp/hs.sock";
+        log_transfer_environment_.rdma_service_id = "100";
+    }
 };
 
 TEST_F(replication_flag_test, initial_has_no_replica_when_env_not_set) {
@@ -87,83 +94,54 @@ TEST_F(replication_flag_test, async_both_flags_enabled) {
     EXPECT_TRUE(ds.is_async_group_commit_enabled());
 }
 
-TEST_F(replication_flag_test, rdma_flag_not_set_disables_rdma) {
+// rdma モードのレプリケーションでなければ、送信バッファの大きさを参照しない (値が不正でも)
+TEST_F(replication_flag_test, rdma_is_disabled_without_rdma_mode) {
     datastore_impl ds;
     EXPECT_FALSE(ds.is_rdma_enabled());
     EXPECT_FALSE(ds.rdma_slot_count().has_value());
 }
 
-TEST_F(replication_flag_test, rdma_flag_enabled_with_valid_value) {
-    log_transfer_environment_.rdma_slots = "1024";
+TEST_F(replication_flag_test, rdma_buffer_size_is_ignored_in_tcp_mode) {
+    log_transfer_environment_.log_transfer_mode = "replication-tcp";
+    log_transfer_environment_.tcp_endpoint = "tcp://localhost:1234";
+    for (char const* text : {"4", "abc"}) {
+        log_transfer_environment_.rdma_replication_buffer_size_mb = text;
+        datastore_impl ds;
+        EXPECT_FALSE(ds.is_rdma_enabled()) << "value: " << text;
+        EXPECT_FALSE(ds.rdma_slot_count().has_value()) << "value: " << text;
+    }
+}
+
+#ifdef LIMESTONE_ENABLE_RDMA
+
+// 指定がなければ、既定値の 1 MiB (256 スロット) になる
+TEST_F(replication_flag_test, rdma_mode_default_buffer_size_is_1_mib) {
+    set_rdma_replication_mode();
     datastore_impl ds;
-    ASSERT_TRUE(ds.rdma_slot_count().has_value());
     EXPECT_TRUE(ds.is_rdma_enabled());
+    ASSERT_TRUE(ds.rdma_slot_count().has_value());
+    EXPECT_EQ(ds.rdma_slot_count().value(), 256);
+}
+
+// MiB の指定が、スロット数 (4 KiB 単位) に換算される
+TEST_F(replication_flag_test, rdma_mode_buffer_size_is_converted_to_slots) {
+    set_rdma_replication_mode();
+    log_transfer_environment_.rdma_replication_buffer_size_mb = "4";
+    datastore_impl ds;
+    EXPECT_TRUE(ds.is_rdma_enabled());
+    ASSERT_TRUE(ds.rdma_slot_count().has_value());
     EXPECT_EQ(ds.rdma_slot_count().value(), 1024);
 }
 
-TEST_F(replication_flag_test, rdma_flag_invalid_non_numeric_disables_rdma) {
-    log_transfer_environment_.rdma_slots = "invalid";
+TEST_F(replication_flag_test, rdma_mode_invalid_buffer_size_disables_rdma) {
+    set_rdma_replication_mode();
+    log_transfer_environment_.rdma_replication_buffer_size_mb = "abc";
     datastore_impl ds;
     EXPECT_FALSE(ds.is_rdma_enabled());
     EXPECT_FALSE(ds.rdma_slot_count().has_value());
+    EXPECT_FALSE(ds.get_rdma_replication_buffer_size_result().ok);
 }
 
-TEST_F(replication_flag_test, rdma_flag_invalid_zero_disables_rdma) {
-    log_transfer_environment_.rdma_slots = "0";
-    datastore_impl ds;
-    EXPECT_FALSE(ds.is_rdma_enabled());
-    EXPECT_FALSE(ds.rdma_slot_count().has_value());
-}
-
-TEST_F(replication_flag_test, rdma_flag_invalid_negative_disables_rdma) {
-    log_transfer_environment_.rdma_slots = "-1";
-    datastore_impl ds;
-    EXPECT_FALSE(ds.is_rdma_enabled());
-    EXPECT_FALSE(ds.rdma_slot_count().has_value());
-}
-
-TEST_F(replication_flag_test, rdma_flag_invalid_overflow_disables_rdma) {
-    log_transfer_environment_.rdma_slots = "2147483648"; // INT32_MAX + 1
-    datastore_impl ds;
-    EXPECT_FALSE(ds.is_rdma_enabled());
-    EXPECT_FALSE(ds.rdma_slot_count().has_value());
-}
-
-TEST_F(replication_flag_test, rdma_flag_upper_boundary_valid) {
-    log_transfer_environment_.rdma_slots = "2147483647"; // INT32_MAX
-    datastore_impl ds;
-    ASSERT_TRUE(ds.is_rdma_enabled());
-    ASSERT_TRUE(ds.rdma_slot_count().has_value());
-    EXPECT_EQ(ds.rdma_slot_count().value(), 2147483647);
-}
-
-TEST_F(replication_flag_test, rdma_flag_invalid_trailing_characters_disables_rdma) {
-    log_transfer_environment_.rdma_slots = "1024abc";
-    datastore_impl ds;
-    EXPECT_FALSE(ds.is_rdma_enabled());
-    EXPECT_FALSE(ds.rdma_slot_count().has_value());
-}
-
-TEST_F(replication_flag_test, rdma_flag_invalid_erange_disables_rdma) {
-    // A very large number to trigger ERANGE from strtoll
-    log_transfer_environment_.rdma_slots = "9999999999999999999999999999";
-    datastore_impl ds;
-    EXPECT_FALSE(ds.is_rdma_enabled());
-    EXPECT_FALSE(ds.rdma_slot_count().has_value());
-}
-
-TEST_F(replication_flag_test, rdma_flag_invalid_empty_string_disables_rdma) {
-    log_transfer_environment_.rdma_slots = "";
-    datastore_impl ds;
-    EXPECT_FALSE(ds.is_rdma_enabled());
-    EXPECT_FALSE(ds.rdma_slot_count().has_value());
-}
-
-TEST_F(replication_flag_test, rdma_flag_invalid_whitespace_disables_rdma) {
-    log_transfer_environment_.rdma_slots = "   ";
-    datastore_impl ds;
-    EXPECT_FALSE(ds.is_rdma_enabled());
-    EXPECT_FALSE(ds.rdma_slot_count().has_value());
-}
+#endif // LIMESTONE_ENABLE_RDMA
 
 }  // namespace limestone::api

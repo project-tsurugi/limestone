@@ -34,7 +34,7 @@ protected:
         "TSURUGI_LOG_TRANSFER_MODE",
         "TSURUGI_RDMA_HANDSHAKE_SOCKET",
         "TSURUGI_RDMA_SERVICE_ID",
-        "REPLICATION_RDMA_SLOTS",
+        "TSURUGI_RDMA_REPLICATION_BUFFER_SIZE_MB",
         "TSURUGI_TCP_ENDPOINT",
         "REPLICATION_ASYNC_SESSION_CLOSE",
         "REPLICATION_ASYNC_GROUP_COMMIT",
@@ -60,7 +60,7 @@ TEST_F(log_transfer_environment_test, unset_variables_are_nullopt) {
     EXPECT_FALSE(environment.log_transfer_mode.has_value());
     EXPECT_FALSE(environment.rdma_handshake_socket.has_value());
     EXPECT_FALSE(environment.rdma_service_id.has_value());
-    EXPECT_FALSE(environment.rdma_slots.has_value());
+    EXPECT_FALSE(environment.rdma_replication_buffer_size_mb.has_value());
     EXPECT_FALSE(environment.tcp_endpoint.has_value());
     EXPECT_FALSE(environment.async_session_close.has_value());
     EXPECT_FALSE(environment.async_group_commit.has_value());
@@ -71,7 +71,7 @@ TEST_F(log_transfer_environment_test, each_variable_is_read_into_its_member) {
     setenv("TSURUGI_LOG_TRANSFER_MODE", "mode", 1);
     setenv("TSURUGI_RDMA_HANDSHAKE_SOCKET", "socket", 1);
     setenv("TSURUGI_RDMA_SERVICE_ID", "service_id", 1);
-    setenv("REPLICATION_RDMA_SLOTS", "slots", 1);
+    setenv("TSURUGI_RDMA_REPLICATION_BUFFER_SIZE_MB", "buffer_size", 1);
     setenv("TSURUGI_TCP_ENDPOINT", "endpoint", 1);
     setenv("REPLICATION_ASYNC_SESSION_CLOSE", "session_close", 1);
     setenv("REPLICATION_ASYNC_GROUP_COMMIT", "group_commit", 1);
@@ -80,7 +80,7 @@ TEST_F(log_transfer_environment_test, each_variable_is_read_into_its_member) {
     EXPECT_EQ(environment.log_transfer_mode, "mode");
     EXPECT_EQ(environment.rdma_handshake_socket, "socket");
     EXPECT_EQ(environment.rdma_service_id, "service_id");
-    EXPECT_EQ(environment.rdma_slots, "slots");
+    EXPECT_EQ(environment.rdma_replication_buffer_size_mb, "buffer_size");
     EXPECT_EQ(environment.tcp_endpoint, "endpoint");
     EXPECT_EQ(environment.async_session_close, "session_close");
     EXPECT_EQ(environment.async_group_commit, "group_commit");

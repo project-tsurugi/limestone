@@ -71,6 +71,34 @@ struct replication_config_parse_result {
  */
 [[nodiscard]] std::optional<std::uint64_t> parse_service_id(std::string const& text);
 
+/// @brief RDMA のレプリケーションの送信バッファの、1 MiB あたりのスロット数 (スロットは 4 KiB)
+inline constexpr std::uint32_t rdma_slots_per_mib = 256;
+
+/// @brief RDMA のレプリケーションの送信バッファの大きさの既定値 (MiB)
+inline constexpr std::uint32_t default_rdma_replication_buffer_size_mb = 1;
+
+/**
+ * @brief RDMA のレプリケーションの送信バッファの大きさの指定を読んだ結果。
+ */
+struct rdma_replication_buffer_size_parse_result {
+    bool ok{false};               ///< 検査の結果。
+    std::string error_message{};  ///< 失敗の理由。ok のときは空。
+    std::uint32_t slot_count{0};  ///< バッファの大きさ (スロット数)。ok でないときは 0。
+};
+
+/**
+ * @brief RDMA のレプリケーションの送信バッファの大きさ (TSURUGI_RDMA_REPLICATION_BUFFER_SIZE_MB の値) を検査して、
+ *        スロット数にする。
+ *
+ * 値は、MiB 単位の 10 進の整数で、1 以上、スロット数が符号つき 32 ビットに収まる範囲 (8388607 以下) であること。
+ * 数字以外の文字 (符号、空白を含む) は受け付けない。指定がなければ、既定値 (1 MiB) を使う。
+ *
+ * @param text 環境変数の値。設定されていなければ std::nullopt
+ * @return スロット数、または失敗の理由
+ */
+[[nodiscard]] rdma_replication_buffer_size_parse_result parse_rdma_replication_buffer_size_mb(
+    std::optional<std::string> const& text);
+
 /**
  * @brief Builds a replication_config from the values of the environment variables.
  *

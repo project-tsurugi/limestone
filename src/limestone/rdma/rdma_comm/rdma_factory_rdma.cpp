@@ -31,6 +31,7 @@
 #include <rdma_comm/rdma_config.h>
 
 #include <replication/message_group_commit.h>
+#include <replication/replication_config_loader.h>
 
 namespace limestone::replication {
 
@@ -43,6 +44,9 @@ static_assert(message_group_commit::wire_size <= rdma_slot_payload_bytes,
     "a GROUP_COMMIT message must fit in a single RDMA ring slot payload");
 
 namespace {
+
+// 環境変数の MiB からスロット数への換算が、スロットの実際の大きさと合っていること
+static_assert(rdma_slot_size_bytes * replication::rdma_slots_per_mib == std::size_t{1024} * 1024);
 
 rdma::communication::rdma_config make_sender_config(
     std::uint32_t slot_count,

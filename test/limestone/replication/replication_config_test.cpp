@@ -24,6 +24,7 @@ namespace limestone::testing {
 
 using limestone::internal::log_transfer_mode;
 using limestone::replication::make_replication_config;
+using limestone::replication::parse_rdma_replication_buffer_size_mb;
 using limestone::replication::parse_service_id;
 using limestone::replication::replication_config;
 using limestone::replication::replication_config_input;
@@ -234,6 +235,46 @@ TEST_F(replication_config_test, rdma_mode_is_rejected_without_rdma_build) {
 }
 
 #endif // LIMESTONE_ENABLE_RDMA
+
+// --- parse_rdma_replication_buffer_size_mb ---
+
+// 指定がなければ、既定値の 1 MiB (256 スロット) になる
+TEST_F(replication_config_test, buffer_size_default_is_1_mib) {
+    auto result = parse_rdma_replication_buffer_size_mb(std::nullopt);
+    EXPECT_TRUE(result.ok);
+    EXPECT_TRUE(result.error_message.empty());
+    EXPECT_EQ(result.slot_count, 256U);
+}
+
+// MiB の指定が、スロット数 (4 KiB 単位) に換算される
+TEST_F(replication_config_test, buffer_size_is_converted_to_slots) {
+    EXPECT_EQ(parse_rdma_replication_buffer_size_mb(std::string{"1"}).slot_count, 256U);
+    EXPECT_EQ(parse_rdma_replication_buffer_size_mb(std::string{"4"}).slot_count, 1024U);
+    EXPECT_EQ(parse_rdma_replication_buffer_size_mb(std::string{"64"}).slot_count, 16384U);
+    EXPECT_EQ(parse_rdma_replication_buffer_size_mb(std::string{"007"}).slot_count, 1792U);
+}
+
+// 上限は、スロット数が符号つき 32 ビットに収まる範囲である
+TEST_F(replication_config_test, buffer_size_upper_boundary) {
+    auto accepted = parse_rdma_replication_buffer_size_mb(std::string{"8388607"});
+    EXPECT_TRUE(accepted.ok);
+    EXPECT_EQ(accepted.slot_count, 2147483392U);
+
+    auto rejected = parse_rdma_replication_buffer_size_mb(std::string{"8388608"});
+    EXPECT_FALSE(rejected.ok);
+    EXPECT_EQ(rejected.slot_count, 0U);
+}
+
+TEST_F(replication_config_test, buffer_size_rejects_invalid_values) {
+    for (char const* text : {"", " ", "0", "-1", "+1", "1 ", " 1", "1.5", "abc", "4abc", "0x10",
+                             "99999999999999999999999999"}) {
+        auto result = parse_rdma_replication_buffer_size_mb(std::string{text});
+        EXPECT_FALSE(result.ok) << "value: '" << text << "'";
+        EXPECT_NE(result.error_message.find("TSURUGI_RDMA_REPLICATION_BUFFER_SIZE_MB"), std::string::npos)
+            << "value: '" << text << "'";
+        EXPECT_EQ(result.slot_count, 0U) << "value: '" << text << "'";
+    }
+}
 
 // --- parse_service_id ---
 

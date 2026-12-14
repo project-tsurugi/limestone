@@ -60,7 +60,8 @@ using limestone::replication::replication_protocol_version;
 
 constexpr std::chrono::milliseconds default_wait_timeout{5000};
 constexpr std::uint64_t service_id = 57U;
-constexpr std::uint32_t slot_count = 4U;
+// 送信バッファの大きさ 1 MiB (環境変数の指定) にあたるスロット数
+constexpr std::uint32_t slot_count = 256U;
 
 // The vendor mock does not dereference the remote DMA address on the master side,
 // so the stub can hand out an arbitrary value in place of a real replica receiver.
@@ -127,7 +128,7 @@ protected:
         log_transfer_environment_.rdma_handshake_socket = client_socket_path_;
         log_transfer_environment_.log_transfer_mode = "replication-rdma";
         log_transfer_environment_.rdma_service_id = "57";
-        log_transfer_environment_.rdma_slots = "4";
+        log_transfer_environment_.rdma_replication_buffer_size_mb = "1";
     }
 
     void TearDown() override {

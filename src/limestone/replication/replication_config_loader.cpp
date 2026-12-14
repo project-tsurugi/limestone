@@ -25,6 +25,7 @@ namespace limestone::replication {
 namespace {
 
 constexpr char const* service_id_env_name = "TSURUGI_RDMA_SERVICE_ID";
+constexpr char const* rdma_replication_buffer_size_mb_env_name = "TSURUGI_RDMA_REPLICATION_BUFFER_SIZE_MB";
 
 replication_config_parse_result fail(std::string message) {
     return {false, std::move(message), replication_config{}};
@@ -83,6 +84,25 @@ std::optional<std::uint64_t> parse_service_id(std::string const& text) {
         return std::nullopt;
     }
     return parsed;
+}
+
+rdma_replication_buffer_size_parse_result parse_rdma_replication_buffer_size_mb(
+    std::optional<std::string> const& text) {
+    if (!text.has_value()) {
+        return {true, {}, default_rdma_replication_buffer_size_mb * rdma_slots_per_mib};
+    }
+    constexpr std::uint64_t max_size_mb =
+        static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max()) / rdma_slots_per_mib;
+    std::string const prefix = std::string(rdma_replication_buffer_size_mb_env_name) + " ";
+    if (text->empty() || text->find_first_not_of("0123456789") != std::string::npos) {
+        return {false, prefix + "is not a valid decimal integer: " + *text, 0};
+    }
+    errno = 0;
+    std::uint64_t const size_mb = std::strtoull(text->c_str(), nullptr, 10);
+    if (errno == ERANGE || size_mb < 1 || size_mb > max_size_mb) {
+        return {false, prefix + "must be 1.." + std::to_string(max_size_mb) + ": " + *text, 0};
+    }
+    return {true, {}, static_cast<std::uint32_t>(size_mb * rdma_slots_per_mib)};
 }
 
 replication_config_parse_result load_replication_config_from_environment(
