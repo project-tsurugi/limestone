@@ -66,8 +66,20 @@ bool replication_endpoint::parse_endpoint(const std::string &endpoint_str) {
     if (!std::regex_match(endpoint_str, match, regex_pattern)) {
         return false;
     }
+    // The port number must be at most 65535. The number of digits is checked first because std::stoi throws on a
+    // value that does not fit in int
+    constexpr std::size_t max_port_digits = 5;
+    constexpr int max_port = 65535;
+    std::string const port_text = match[2].str();
+    if (port_text.size() > max_port_digits) {
+        return false;
+    }
+    int const port = std::stoi(port_text);
+    if (port > max_port) {
+        return false;
+    }
     host_ = match[1].str();
-    port_ = std::stoi(match[2].str());
+    port_ = port;
     protocol_ = replication_protocol::TCP;
     
     // Attempt to resolve host_ using getaddrinfo, regardless of whether it's a hostname or numeric IP.

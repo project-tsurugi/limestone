@@ -341,7 +341,8 @@ bool datastore_impl::has_replica() const noexcept {
 }
 
 bool datastore_impl::has_tcp_replication_endpoint() const noexcept {
-    return replication_config_result_.config.mode() == replication_mode::tcp && replication_endpoint_.is_valid();
+    // replication_endpoint_ is given the value of the endpoint only in TCP replication mode
+    return replication_endpoint_.is_valid();
 }
 
 // Disables the replica.

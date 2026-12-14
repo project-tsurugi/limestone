@@ -113,15 +113,16 @@ TEST_F(replication_flag_test, rdma_buffer_size_is_ignored_in_tcp_mode) {
     }
 }
 
-// The value of the endpoint is not interpreted unless the mode is TCP replication (the host name is not resolved
-// either). A port number that does not fit in int throws when it is interpreted, so no exception shows that the
-// value is not interpreted
-TEST_F(replication_flag_test, tcp_endpoint_is_not_interpreted_without_tcp_mode) {
-    log_transfer_environment_.tcp_endpoint = "tcp://localhost:99999999999";
-    EXPECT_NO_THROW({
-        datastore_impl datastore;
-        EXPECT_FALSE(datastore.has_tcp_replication_endpoint());
-    });
+// An endpoint whose port number is out of range is an invalid endpoint (the construction does not throw)
+TEST_F(replication_flag_test, out_of_range_port_is_an_invalid_endpoint) {
+    log_transfer_environment_.log_transfer_mode = "replication-tcp";
+    for (char const* text : {"tcp://localhost:65536", "tcp://localhost:99999999999"}) {
+        log_transfer_environment_.tcp_endpoint = text;
+        EXPECT_NO_THROW({
+            datastore_impl datastore;
+            EXPECT_FALSE(datastore.has_tcp_replication_endpoint()) << "value: " << text;
+        }) << "value: " << text;
+    }
 }
 
 #ifdef LIMESTONE_ENABLE_RDMA

@@ -73,6 +73,27 @@ TEST_F(replication_endpoint_test, invalid_endpoint) {
     EXPECT_EQ(ep.port(), 0);
 }
 
+// The maximum port number (65535) is accepted
+TEST_F(replication_endpoint_test, max_port_is_accepted) {
+    replication_endpoint ep{std::string{"tcp://localhost:65535"}};
+    EXPECT_TRUE(ep.is_valid());
+    EXPECT_EQ(ep.port(), 65535);
+    struct sockaddr_in addr = ep.get_sockaddr();
+    EXPECT_EQ(ntohs(addr.sin_port), 65535);
+}
+
+// A port number above 65535 and one that does not fit in int are invalid endpoints (no exception is thrown)
+TEST_F(replication_endpoint_test, out_of_range_port_is_invalid) {
+    for (char const* text : {"tcp://localhost:65536", "tcp://localhost:99999", "tcp://localhost:100000",
+                             "tcp://localhost:99999999999"}) {
+        replication_endpoint ep{std::string{text}};
+        EXPECT_TRUE(ep.env_defined()) << "value: " << text;
+        EXPECT_FALSE(ep.is_valid()) << "value: " << text;
+        // Dummy values should be set.
+        EXPECT_EQ(ep.host(), "0.0.0.0") << "value: " << text;
+        EXPECT_EQ(ep.port(), 0) << "value: " << text;
+    }
+}
 
 // Test case: getaddrinfo (or inet_pton) failure.
 // Here we use a hostname that is extremely unlikely to resolve.
