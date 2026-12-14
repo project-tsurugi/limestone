@@ -237,6 +237,7 @@ protected:
         // The datastore_impl constructor loads the replication configuration from the
         // environment. The socket path is never opened; the connector is mocked.
         ::setenv("TSURUGI_RDMA_HANDSHAKE_SOCKET", handshake_socket_path, 1);
+        ::setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-rdma", 1);
         ::setenv("TSURUGI_RDMA_SERVICE_ID", "57", 1);
         ::setenv("REPLICATION_RDMA_SLOTS", "4", 1);
         ::unsetenv("TSURUGI_TCP_ENDPOINT");
@@ -245,6 +246,7 @@ protected:
     void TearDown() override {
         ::unsetenv("TSURUGI_RDMA_HANDSHAKE_SOCKET");
         ::unsetenv("TSURUGI_RDMA_SERVICE_ID");
+        ::unsetenv("TSURUGI_LOG_TRANSFER_MODE");
         ::unsetenv("REPLICATION_RDMA_SLOTS");
     }
 
@@ -328,6 +330,7 @@ protected:
 TEST_F(rdma_establish_session_mock_test, establish_fails_when_replication_mode_is_not_rdma) {
     ::unsetenv("TSURUGI_RDMA_HANDSHAKE_SOCKET");
     ::unsetenv("TSURUGI_RDMA_SERVICE_ID");
+    ::unsetenv("TSURUGI_LOG_TRANSFER_MODE");
     datastore_impl impl{};
     register_one_channel(impl);
     install_all(impl);

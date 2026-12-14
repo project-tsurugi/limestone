@@ -214,6 +214,7 @@ protected:
         server_socket_path_ = std::string{base_location} + "/server.sock";
         client_socket_path_ = std::string{base_location} + "/client.sock";
 
+        ::setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-rdma", 1);
         ::setenv("TSURUGI_RDMA_SERVICE_ID", std::to_string(service_id).c_str(), 1);
         ::setenv("REPLICATION_RDMA_SLOTS", "1024", 1);
         ::unsetenv("TSURUGI_TCP_ENDPOINT");
@@ -243,6 +244,7 @@ protected:
         server_.reset();
         ::unsetenv("TSURUGI_RDMA_HANDSHAKE_SOCKET");
         ::unsetenv("TSURUGI_RDMA_SERVICE_ID");
+        ::unsetenv("TSURUGI_LOG_TRANSFER_MODE");
         ::unsetenv("REPLICATION_RDMA_SLOTS");
         boost::filesystem::remove_all(base_location);
     }

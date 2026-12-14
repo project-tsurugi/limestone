@@ -31,6 +31,8 @@ replication_endpoint::replication_endpoint() {
     sockaddr_.sin_addr.s_addr = inet_addr("0.0.0.0");
 
     // Retrieve the TSURUGI_TCP_ENDPOINT environment variable.
+    // このクラスは、モード (TSURUGI_LOG_TRANSFER_MODE) を見ずに、常に読む。
+    // 読んだ結果を使うかどうかは、利用側がモードで決める
     const char* env_val = std::getenv("TSURUGI_TCP_ENDPOINT");
     if (env_val) {
         env_defined_ = true;

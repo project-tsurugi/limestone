@@ -55,6 +55,7 @@ protected:
         unsetenv("REPLICATION_RDMA_SLOTS");
 
         const std::uint16_t port = get_free_port();
+        setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-tcp", 1);
         setenv("TSURUGI_TCP_ENDPOINT", ("tcp://127.0.0.1:" + std::to_string(port)).c_str(), 1);
         limestone::replication::replication_endpoint endpoint{};
         server_.initialize(boost::filesystem::path(replica_location));
@@ -75,6 +76,7 @@ protected:
             replica_thread_.join();
         }
         unsetenv("TSURUGI_TCP_ENDPOINT");
+        unsetenv("TSURUGI_LOG_TRANSFER_MODE");
         boost::filesystem::remove_all(base_location);
     }
 

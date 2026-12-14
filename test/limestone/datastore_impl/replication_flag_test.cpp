@@ -24,6 +24,7 @@ using limestone::api::datastore_impl;
 class replication_flag_test : public ::testing::Test {
 protected:
     void TearDown() override {
+        unsetenv("TSURUGI_LOG_TRANSFER_MODE");
         unsetenv("TSURUGI_TCP_ENDPOINT");
         unsetenv("REPLICATION_ASYNC_SESSION_CLOSE");
         unsetenv("REPLICATION_ASYNC_GROUP_COMMIT");
@@ -38,18 +39,21 @@ TEST_F(replication_flag_test, initial_has_no_replica_when_env_not_set) {
 }
 
 TEST_F(replication_flag_test, initial_has_replica_when_valid_endpoint) {
+    setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-tcp", 1);
     setenv("TSURUGI_TCP_ENDPOINT", "tcp://localhost:1234", 1);
     datastore_impl datastore;
     EXPECT_TRUE(datastore.has_replica());
 }
 
 TEST_F(replication_flag_test, initial_has_no_replica_when_invalid_endpoint) {
+    setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-tcp", 1);
     setenv("TSURUGI_TCP_ENDPOINT", "invalid://endpoint", 1);
     datastore_impl datastore;
     EXPECT_FALSE(datastore.has_replica());
 }
 
 TEST_F(replication_flag_test, disable_replica_sets_has_replica_false) {
+    setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-tcp", 1);
     setenv("TSURUGI_TCP_ENDPOINT", "tcp://localhost:1234", 1);
     datastore_impl datastore;
     EXPECT_TRUE(datastore.has_replica());

@@ -22,6 +22,7 @@
 #include <limestone/api/configuration.h>
 #include <limestone/api/limestone_exception.h>
 #include <replication/replication_config_loader.h>
+#include "log_transfer_mode.h"
 #include "compaction_config_loader.h"
 #include "replication/sort_config_loader.h"
 #include "replication/replication_endpoint.h"
@@ -91,7 +92,27 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    auto const config_result = limestone::replication::load_replication_config_from_environment();
+    limestone::internal::log_transfer_mode_parse_result const mode_result =
+        limestone::internal::load_log_transfer_mode_from_environment();
+    if (!mode_result.ok) {
+        std::cerr << "Error: invalid log transfer mode: " << mode_result.error_message << std::endl;
+        show_usage(program_name);
+        return 1;
+    }
+    // tgreplica が受け付けるモードは、レプリケーションの 2 つだけである。未設定も、設定の誤りとして扱う
+    if (mode_result.mode == limestone::internal::log_transfer_mode::none) {
+        std::cerr << "Error: TSURUGI_LOG_TRANSFER_MODE environment variable is not set." << std::endl;
+        show_usage(program_name);
+        return 1;
+    }
+    if (mode_result.mode != limestone::internal::log_transfer_mode::replication_tcp
+        && mode_result.mode != limestone::internal::log_transfer_mode::replication_rdma) {
+        std::cerr << "Error: TSURUGI_LOG_TRANSFER_MODE must be replication-tcp or replication-rdma: "
+                  << mode_result.mode << std::endl;
+        show_usage(program_name);
+        return 1;
+    }
+    auto const config_result = limestone::replication::load_replication_config_from_environment(mode_result.mode);
     if (!config_result.ok) {
         std::cerr << "Error: invalid replication configuration: " << config_result.error_message
                   << std::endl;
@@ -144,12 +165,6 @@ int main(int argc, char* argv[]) {
             std::this_thread::sleep_for(std::chrono::seconds(60));
         }
     }
-    if (config.mode() == limestone::replication::replication_mode::none) {
-        std::cerr << "Error: TSURUGI_TCP_ENDPOINT environment variable is not set." << std::endl;
-        show_usage(program_name);
-        return 1;
-    }
-
     limestone::replication::replication_endpoint endpoint{};
     if (!endpoint.is_valid()) {
         std::cerr << "Error: Invalid endpoint specified in TSURUGI_TCP_ENDPOINT." << std::endl;

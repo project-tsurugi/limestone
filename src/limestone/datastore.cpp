@@ -126,6 +126,18 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
         impl_->set_instance_id(conf.get_instance_id());
         impl_->set_db_name(conf.get_db_name());
         impl_->set_pid(::getpid());
+        internal::log_transfer_mode_parse_result const& mode_result = impl_->get_log_transfer_mode_result();
+        if (!mode_result.ok) {
+            std::string err_msg = "invalid log transfer mode: " + mode_result.error_message;
+            LOG_LP(ERROR) << err_msg;
+            throw limestone_exception(exception_type::initialization_failure, err_msg);
+        }
+        // 一時的: リモートからのリカバリの起動処理を入れるまで、このモードでの起動は失敗にする
+        if (mode_result.mode == internal::log_transfer_mode::remote_recovery_rdma) {
+            std::string err_msg = "the log transfer mode remote-recovery-rdma is not supported yet";
+            LOG_LP(ERROR) << err_msg;
+            throw limestone_exception(exception_type::initialization_failure, err_msg);
+        }
         auto const& repl_result = impl_->get_replication_config_result();
         if (!repl_result.ok) {
             std::string err_msg = "invalid replication configuration: " + repl_result.error_message;

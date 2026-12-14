@@ -57,12 +57,17 @@
       TSURUGI_REPLICATION_SERVICE_ID → TSURUGI_RDMA_SERVICE_ID、
       TSURUGI_REPLICATION_ENDPOINT → TSURUGI_TCP_ENDPOINT。src・test・docs・sandbox の全体。
       完了の条件: 旧名の grep が 0 件。replication 系のテスト (filter) が、build/ と build-rdma/ で通る。
-- [ ] R9-3 モードの環境変数 TSURUGI_LOG_TRANSFER_MODE の導入。動作と経路を、この値だけで選ぶ
+- [x] R9-3 モードの環境変数 TSURUGI_LOG_TRANSFER_MODE の導入。動作と経路を、この値だけで選ぶ
       (接続の設定の有無で判定しない)。limestone と tgreplica。不正な値、実行ファイルが受け付けない値、
       RDMA 無効のビルドでの rdma 系の値は、設定の誤り。未設定は、limestone では通常の起動、tgreplica では誤り。
       remote-recovery-rdma の値は、ここでは受け付けの判定までとし、動作は R8 で入れる。
       完了の条件: 値ごとの受け付けのテスト (申し送り 11)。既存の replication 系のテストを、モードの指定に
       合わせて直して通す。
+- [ ] R9-3b レプリカの有無の印 (replica_exists_) を「ある」にする時点を、tcp モードと rdma モードでそろえる
+      (どちらも、接続の確立に成功した時点)。今は、tcp モードだけ、構築の時点で「ある」にしている。
+      create_channel() の判定を、この印から「tcp モードで、エンドポイントが有効」に変える。R9-3 とは別のコミット。
+      完了の条件: 構築の直後は、どのモードでも「ない」。tcp モードの create_channel() が、ready() の前でも
+      ログチャネルごとの接続を作る。replication 系のテスト (filter) が、build/ と build-rdma/ で通る。
 - [ ] R9-4 REPLICATION_RDMA_SLOTS → TSURUGI_RDMA_REPLICATION_BUFFER_SIZE_MB。単位 (スロット数 → MiB) と
       既定値 (なし → 1) が変わる。「RDMA では必須」「TCP では設定の誤り」の検査は、モードの環境変数に
       役目が移るので外す。

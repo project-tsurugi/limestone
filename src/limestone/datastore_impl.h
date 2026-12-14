@@ -42,6 +42,7 @@
 #include "compaction_worker_launcher.h"
 #include "file_operations.h"
 #include "locator/locator_settings.h"
+#include "log_transfer_mode.h"
 #include "manifest.h"
 #include "replication/replica_connector.h"
 #include "replication/replication_endpoint.h"
@@ -254,6 +255,13 @@ public:
      * @return true if the loaded replication mode is not none, false otherwise.
      */
     [[nodiscard]] bool is_replication_configured() const noexcept;
+
+    /**
+     * @brief モードの環境変数 (TSURUGI_LOG_TRANSFER_MODE) を読んだ結果を返す。
+     * @return 読んだモード、または失敗の理由
+     */
+    [[nodiscard]] internal::log_transfer_mode_parse_result const&
+    get_log_transfer_mode_result() const noexcept;
 
     /**
      * @brief Returns the result of loading the replication configuration from
@@ -719,9 +727,13 @@ private:
     // Replication endpoint to retrieve connection info
     replication::replication_endpoint replication_endpoint_;
 
+    // 環境変数から読んだ、モードの指定。replication_config_result_ より前に宣言する (初期化に使うため)
+    internal::log_transfer_mode_parse_result log_transfer_mode_result_{
+        internal::load_log_transfer_mode_from_environment()};
+
     // Replication mode and RDMA handshake settings loaded from the environment
     replication::replication_config_parse_result replication_config_result_{
-        replication::load_replication_config_from_environment()};
+        replication::load_replication_config_from_environment(log_transfer_mode_result_.mode)};
 
     // Environment variable flags
     bool async_session_close_enabled_;

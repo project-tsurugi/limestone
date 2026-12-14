@@ -74,12 +74,14 @@ protected:
 
         uint16_t port = get_free_port();
         start_replica_server(port); 
+        setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-tcp", 1);
         setenv("TSURUGI_TCP_ENDPOINT", ("tcp://127.0.0.1:" + std::to_string(port)).c_str(), 1);
     }
 
     void TearDown() override {
         unsetenv("REPLICATION_RDMA_SLOTS");
         unsetenv("TSURUGI_TCP_ENDPOINT");
+        unsetenv("TSURUGI_LOG_TRANSFER_MODE");
         stop_replica_server(); 
         std::string cmd = "rm -rf " + std::string(base);;
         if (std::system(cmd.c_str()) != 0) {
@@ -136,6 +138,7 @@ TEST_F(datastore_replication_test, open_control_channel_success) {
 
 TEST_F(datastore_replication_test, open_control_channel_failure_invalid_endpoint) {
     // Set an invalid endpoint
+    setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-tcp", 1);
     setenv("TSURUGI_TCP_ENDPOINT", "invalid://endpoint", 1);
     
     datastore_impl datastore;
@@ -150,6 +153,7 @@ TEST_F(datastore_replication_test, open_control_channel_failure_invalid_endpoint
 TEST_F(datastore_replication_test, open_control_channel_with_no_endpoint) {
     // Ensure no endpoint is set
     unsetenv("TSURUGI_TCP_ENDPOINT");
+    unsetenv("TSURUGI_LOG_TRANSFER_MODE");
 
     datastore_impl datastore;
     EXPECT_FALSE(datastore.open_control_channel());
@@ -175,6 +179,7 @@ TEST_F(datastore_replication_test, open_control_channel_via_datastore_ready) {
 
 TEST_F(datastore_replication_test, not_open_control_channel_via_datastore_ready) {
     unsetenv("TSURUGI_TCP_ENDPOINT");
+    unsetenv("TSURUGI_LOG_TRANSFER_MODE");
 
     gen_datastore();
     EXPECT_EQ(datastore_->get_impl()->get_control_channel(), nullptr);
@@ -188,6 +193,7 @@ TEST_F(datastore_replication_test, not_open_control_channel_via_datastore_ready)
 
 TEST_F(datastore_replication_test, fail_open_control_channel_via_datastore_ready) {
     // Set an invalid endpoint
+    setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-tcp", 1);
     setenv("TSURUGI_TCP_ENDPOINT", "invalid://endpoint", 1);
 
     gen_datastore();

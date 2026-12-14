@@ -38,6 +38,7 @@ protected:
     void TearDown() override
     {
         unsetenv("TSURUGI_TCP_ENDPOINT");
+        unsetenv("TSURUGI_LOG_TRANSFER_MODE");
     }
 };
 
@@ -170,6 +171,7 @@ TEST_F(datastore_impl_test, generate_reference_tag_deterministic_and_unique) {
 }
 
 TEST_F(datastore_impl_test, propagate_group_commit_uses_sender_and_master_flag) {
+    setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-tcp", 1);
     setenv("TSURUGI_TCP_ENDPOINT", "tcp://127.0.0.1:12345", 1);
 
     datastore_impl datastore;
@@ -184,10 +186,12 @@ TEST_F(datastore_impl_test, propagate_group_commit_uses_sender_and_master_flag) 
     EXPECT_FALSE(datastore.propagate_group_commit(3));
 
     unsetenv("TSURUGI_TCP_ENDPOINT");
+    unsetenv("TSURUGI_LOG_TRANSFER_MODE");
 }
 
 #ifdef ENABLE_ALTIMETER
 TEST_F(datastore_impl_test, altimeter_wal_shipped_log_written) {
+    setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-tcp", 1);
     setenv("TSURUGI_TCP_ENDPOINT", "tcp://127.0.0.1:12345", 1);
     if (system("rm -rf /tmp/datastore_impl_test") != 0) {
         std::cerr << "cannot remove directory" << std::endl;
@@ -219,9 +223,11 @@ TEST_F(datastore_impl_test, altimeter_wal_shipped_log_written) {
     EXPECT_NE(contents.find("result:2"), std::string::npos);
 
     unsetenv("TSURUGI_TCP_ENDPOINT");
+    unsetenv("TSURUGI_LOG_TRANSFER_MODE");
 }
 
 TEST_F(datastore_impl_test, altimeter_wal_shipped_log_failure_written) {
+    setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-tcp", 1);
     setenv("TSURUGI_TCP_ENDPOINT", "tcp://127.0.0.1:12345", 1);
     if (system("rm -rf /tmp/datastore_impl_test") != 0) {
         std::cerr << "cannot remove directory" << std::endl;
@@ -248,6 +254,7 @@ TEST_F(datastore_impl_test, altimeter_wal_shipped_log_failure_written) {
     EXPECT_NE(contents.find("result:2"), std::string::npos);
 
     unsetenv("TSURUGI_TCP_ENDPOINT");
+    unsetenv("TSURUGI_LOG_TRANSFER_MODE");
 }
 #endif
 #ifdef LIMESTONE_ENABLE_RDMA

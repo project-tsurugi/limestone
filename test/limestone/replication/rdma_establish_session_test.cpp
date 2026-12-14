@@ -121,6 +121,7 @@ protected:
         // The datastore_impl constructor loads the replication configuration from the
         // environment, so these must be in place before each test constructs one.
         ::setenv("TSURUGI_RDMA_HANDSHAKE_SOCKET", client_socket_path_.c_str(), 1);
+        ::setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-rdma", 1);
         ::setenv("TSURUGI_RDMA_SERVICE_ID", "57", 1);
         ::setenv("REPLICATION_RDMA_SLOTS", "4", 1);
         ::unsetenv("TSURUGI_TCP_ENDPOINT");
@@ -129,6 +130,7 @@ protected:
     void TearDown() override {
         ::unsetenv("TSURUGI_RDMA_HANDSHAKE_SOCKET");
         ::unsetenv("TSURUGI_RDMA_SERVICE_ID");
+        ::unsetenv("TSURUGI_LOG_TRANSFER_MODE");
         ::unsetenv("REPLICATION_RDMA_SLOTS");
         client_.reset();
         server_.reset();

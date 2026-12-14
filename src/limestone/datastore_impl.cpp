@@ -71,10 +71,16 @@ datastore_impl::datastore_impl()
                  << (async_group_commit_enabled_ ? "enabled" : "disabled");
     initialize_rdma_slots();
 
-    bool has_replica = replication_endpoint_.is_valid();
+    // レプリカの有無の初期値。
+    // tcp モードでは、ready() より前の create_channel() が、ログチャネルごとの接続を作るかどうかを
+    // この値で決める。そのため、エンドポイントが有効なら、ここで「ある」にしておく。
+    // rdma モードでは、接続をすべて ready() の中で作るので、確立に成功した時点で「ある」にする。
+    bool has_replica = replication_config_result_.config.mode() == replication_mode::tcp
+        && replication_endpoint_.is_valid();
     replica_exists_.store(has_replica, std::memory_order_release);
     LOG_LP(INFO) << "Replica " << (has_replica ? "enabled" : "disabled")
                     << "; endpoint valid: " << replication_endpoint_.is_valid();
+    LOG_LP(INFO) << "Log transfer mode: " << log_transfer_mode_result_.mode;
     LOG_LP(INFO) << "Replication mode: " << replication_config_result_.config.mode();
     
     // Generate HMAC secret key for BLOB reference tag generation
@@ -537,6 +543,11 @@ void datastore_impl::wait_for_propagated_group_commit_ack() {
 
 bool datastore_impl::is_replication_configured() const noexcept {
     return replication_config_result_.config.mode() != replication_mode::none;
+}
+
+internal::log_transfer_mode_parse_result const&
+datastore_impl::get_log_transfer_mode_result() const noexcept {
+    return log_transfer_mode_result_;
 }
 
 replication::replication_config_parse_result const&

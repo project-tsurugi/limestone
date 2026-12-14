@@ -19,6 +19,7 @@
 #include <optional>
 #include <string>
 
+#include <log_transfer_mode.h>
 #include <replication/replication_config.h>
 
 namespace limestone::replication {
@@ -27,6 +28,7 @@ namespace limestone::replication {
  * @brief Source-independent, typed input for building a replication_config.
  */
 struct replication_config_input {
+    internal::log_transfer_mode mode{internal::log_transfer_mode::none}; ///< モードの指定。
     std::optional<std::string> handshake_socket{};   ///< UDS path of the handshake daemon.
     std::optional<std::uint64_t> service_id{};       ///< Handshake service_id.
     bool endpoint_defined{false};                    ///< Whether a TCP endpoint is configured.
@@ -44,14 +46,12 @@ struct replication_config_parse_result {
 /**
  * @brief Validates typed input values and builds a replication_config.
  *
- * Determines the replication mode:
- * - handshake_socket set: rdma mode. Requires a build with RDMA support, a
- *   non-empty socket path, and a service_id that is not a reserved value
- *   (0 and uint64 max are reserved by rdma-comm-lib).
- * - endpoint_defined: tcp mode.
- * - Neither: replication disabled.
- * - Ambiguous or incomplete combinations (handshake_socket together with
- *   endpoint_defined, or service_id without handshake_socket) fail.
+ * レプリケーションのモードは、input.mode だけで決まる。接続の設定の有無は、モードの判定に使わない。
+ * - replication_rdma: rdma モード。RDMA を有効にしたビルド、空でないソケットパス、予約された値
+ *   (0 と uint64 の最大値は rdma-comm-lib が予約している) でない service_id が要る。
+ *   endpoint_defined は参照しない。
+ * - replication_tcp: tcp モード。endpoint_defined が要る。handshake_socket と service_id は参照しない。
+ * - none、remote_recovery_rdma: レプリケーションは無効。接続の設定は参照しない。
  *
  * @param input Typed input values.
  * @return Result carrying the built configuration or the failure reason.
@@ -73,12 +73,14 @@ struct replication_config_parse_result {
 /**
  * @brief Builds a replication_config from the environment variables.
  *
- * Reads TSURUGI_RDMA_HANDSHAKE_SOCKET, TSURUGI_RDMA_SERVICE_ID
- * and TSURUGI_TCP_ENDPOINT, then delegates the validation to
- * make_replication_config().
+ * モードが参照する環境変数だけを読み (replication_rdma では TSURUGI_RDMA_HANDSHAKE_SOCKET と
+ * TSURUGI_RDMA_SERVICE_ID、replication_tcp では TSURUGI_TCP_ENDPOINT)、検査を
+ * make_replication_config() に任せる。
  *
+ * @param mode モードの指定
  * @return Result carrying the built configuration or the failure reason.
  */
-[[nodiscard]] replication_config_parse_result load_replication_config_from_environment();
+[[nodiscard]] replication_config_parse_result load_replication_config_from_environment(
+    internal::log_transfer_mode mode);
 
 } // namespace limestone::replication

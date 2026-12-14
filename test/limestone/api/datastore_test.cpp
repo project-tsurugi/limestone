@@ -54,6 +54,7 @@ public:
         datastore_ = nullptr;
         limestone::testing::enable_exception_throwing = false;  // in case a test left it set
         unsetenv("TSURUGI_TCP_ENDPOINT");
+        unsetenv("TSURUGI_LOG_TRANSFER_MODE");
         if (system("rm -rf /tmp/datastore_test") != 0) {
             std::cerr << "cannot remove directory" << std::endl;
         }
@@ -427,6 +428,7 @@ TEST_F(datastore_test, datastore_impl_identity_fields_are_set) { // NOLINT
 #ifdef ENABLE_ALTIMETER
 TEST_F(datastore_test, altimeter_wal_stored_log_written) { // NOLINT
     unsetenv("TSURUGI_TCP_ENDPOINT");
+    unsetenv("TSURUGI_LOG_TRANSFER_MODE");
     if (system("rm -rf /tmp/datastore_test") != 0) {
         std::cerr << "cannot remove directory" << std::endl;
     }
@@ -456,6 +458,7 @@ TEST_F(datastore_test, altimeter_wal_stored_log_written) { // NOLINT
 
 TEST_F(datastore_test, altimeter_wal_stored_log_failure_written) { // NOLINT
     unsetenv("TSURUGI_TCP_ENDPOINT");
+    unsetenv("TSURUGI_LOG_TRANSFER_MODE");
     if (system("rm -rf /tmp/datastore_test") != 0) {
         std::cerr << "cannot remove directory" << std::endl;
     }
@@ -487,6 +490,7 @@ TEST_F(datastore_test, altimeter_wal_stored_log_failure_written) { // NOLINT
 }
 
 TEST_F(datastore_test, altimeter_wal_shipped_log_written) { // NOLINT
+    setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-tcp", 1);
     setenv("TSURUGI_TCP_ENDPOINT", "tcp://127.0.0.1:12345", 1);
     if (system("rm -rf /tmp/datastore_test") != 0) {
         std::cerr << "cannot remove directory" << std::endl;
@@ -522,6 +526,7 @@ TEST_F(datastore_test, altimeter_wal_shipped_log_written) { // NOLINT
     EXPECT_NE(contents.find("result:2"), std::string::npos);
 
     unsetenv("TSURUGI_TCP_ENDPOINT");
+    unsetenv("TSURUGI_LOG_TRANSFER_MODE");
 }
 #endif
 
