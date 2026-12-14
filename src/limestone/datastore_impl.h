@@ -762,12 +762,18 @@ private:
             ? *log_transfer_environment_for_test_
             : limestone::internal::read_log_transfer_environment()};
 
-    // Replication endpoint to retrieve connection info
-    replication::replication_endpoint replication_endpoint_{log_transfer_environment_.tcp_endpoint};
-
-    // The given mode. It is declared before replication_config_result_ because it initializes it
+    // The given mode. It is declared before replication_endpoint_ and replication_config_result_ because it
+    // initializes them
     internal::log_transfer_mode_parse_result log_transfer_mode_result_{
         internal::parse_log_transfer_mode(log_transfer_environment_.log_transfer_mode)};
+
+    // Replication endpoint to retrieve connection info.
+    // The value of the endpoint is given only in TCP replication mode. replication_endpoint resolves the host name
+    // at its construction, so in the other modes the value is not interpreted even if it is set
+    replication::replication_endpoint replication_endpoint_{
+        log_transfer_mode_result_.mode == internal::log_transfer_mode::replication_tcp
+            ? log_transfer_environment_.tcp_endpoint
+            : std::nullopt};
 
     // Replication mode and RDMA handshake settings loaded from the environment
     replication::replication_config_parse_result replication_config_result_{

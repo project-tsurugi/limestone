@@ -15,7 +15,6 @@
  */
 
  #include "replication_endpoint.h"
-#include <log_transfer_environment.h>
 #include <cstdlib>
 #include <netdb.h>
 #include <arpa/inet.h>
@@ -23,10 +22,6 @@
 #include <array>
 
 namespace limestone::replication {
-
-replication_endpoint::replication_endpoint()
-    : replication_endpoint(limestone::internal::read_log_transfer_environment().tcp_endpoint) {
-}
 
 replication_endpoint::replication_endpoint(std::optional<std::string> const& endpoint_text) {
     // Prepare default dummy sockaddr_in.

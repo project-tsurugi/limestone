@@ -38,13 +38,11 @@
  /// Note: This implementation is IPv4-only. IPv6 addresses are not supported.
  class replication_endpoint {
  public:
-     /// Constructor: Retrieves, parses, and resolves the TSURUGI_TCP_ENDPOINT environment variable.
-     /// If the variable is defined and both parsing and name resolution succeed,
+     /// Constructor: Parses and resolves the value of the TSURUGI_TCP_ENDPOINT environment variable. It does not
+     /// read the environment variable itself.
+     /// If the value is given and both parsing and name resolution succeed,
      /// the resolved IP and sockaddr_in are generated.
      /// Otherwise, default dummy values ("0.0.0.0" and port 0) remain.
-     replication_endpoint();
-
-     /// Constructor: Creates it from the value of TSURUGI_TCP_ENDPOINT without reading the environment variable.
      /// @param endpoint_text The value of the environment variable; std::nullopt when it is not set.
      explicit replication_endpoint(std::optional<std::string> const& endpoint_text);
 

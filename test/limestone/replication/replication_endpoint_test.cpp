@@ -16,7 +16,8 @@
 
 #include "replication/replication_endpoint.h"
 #include <gtest/gtest.h>
-#include <cstdlib>
+#include <optional>
+#include <string>
 #include <cstring>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -25,30 +26,12 @@ namespace limestone::testing {
 
 using namespace limestone::replication;    
 
-// Helper function to set environment variable (POSIX)
-void set_env(const char* name, const char* value) {
-    setenv(name, value, 1);
-}
-
-// Helper function to unset environment variable
-void unset_env(const char* name) {
-    unsetenv(name);
-}
-
 // Test fixture for replication_endpoint tests.
-class replication_endpoint_test : public ::testing::Test {
-protected:
-    void TearDown() override {
-        // Cleanup environment variable after each test.
-        unset_env("TSURUGI_TCP_ENDPOINT");
-    }
-};
+class replication_endpoint_test : public ::testing::Test {};
 
 // Test case: environment variable is not set.
 TEST_F(replication_endpoint_test, env_not_set) {
-    // Ensure the variable is not set.
-    unset_env("TSURUGI_TCP_ENDPOINT");
-    replication_endpoint ep;
+    replication_endpoint ep{std::nullopt};
     EXPECT_FALSE(ep.env_defined());
     EXPECT_FALSE(ep.is_valid());
     // Dummy values should be returned.
@@ -58,9 +41,7 @@ TEST_F(replication_endpoint_test, env_not_set) {
 
 // Test case: valid endpoint string (using localhost and a test port).
 TEST_F(replication_endpoint_test, valid_endpoint) {
-    // Set environment variable with a valid endpoint.
-    set_env("TSURUGI_TCP_ENDPOINT", "tcp://localhost:1234");
-    replication_endpoint ep;
+    replication_endpoint ep{std::string{"tcp://localhost:1234"}};
     EXPECT_TRUE(ep.env_defined());
     EXPECT_TRUE(ep.is_valid());
     EXPECT_EQ(ep.protocol(), replication_protocol::TCP);
@@ -83,9 +64,7 @@ TEST_F(replication_endpoint_test, valid_endpoint) {
 
 // Test case: invalid endpoint string.
 TEST_F(replication_endpoint_test, invalid_endpoint) {
-    // Set environment variable with an invalid endpoint string.
-    set_env("TSURUGI_TCP_ENDPOINT", "invalid_endpoint");
-    replication_endpoint ep;
+    replication_endpoint ep{std::string{"invalid_endpoint"}};
     // Env is defined but parsing fails.
     EXPECT_TRUE(ep.env_defined());
     EXPECT_FALSE(ep.is_valid());
@@ -99,8 +78,7 @@ TEST_F(replication_endpoint_test, invalid_endpoint) {
 // Here we use a hostname that is extremely unlikely to resolve.
 TEST_F(replication_endpoint_test, resolution_failure) {
     // "nonexistent.invalid" is reserved for invalid domains.
-    set_env("TSURUGI_TCP_ENDPOINT", "tcp://nonexistent.invalid:1234");
-    replication_endpoint ep;
+    replication_endpoint ep{std::string{"tcp://nonexistent.invalid:1234"}};
     EXPECT_TRUE(ep.env_defined());
     EXPECT_FALSE(ep.is_valid());
     // Host remains as parsed.
