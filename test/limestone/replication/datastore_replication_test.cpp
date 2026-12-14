@@ -123,12 +123,17 @@ private:
 
 TEST_F(datastore_replication_test, open_control_channel_success) {
     datastore_impl datastore;
+    // 接続を確立する前は、レプリカは「ない」
+    EXPECT_FALSE(datastore.has_replica());
 
     EXPECT_TRUE(datastore.open_control_channel());
     EXPECT_TRUE(datastore.has_replica());
 
     auto control_channel = datastore.get_control_channel();
     EXPECT_NE(control_channel, nullptr);
+
+    datastore.disable_replica();
+    EXPECT_FALSE(datastore.has_replica());
 
     EXPECT_EQ(datastore.get_rdma_sender(), nullptr);
 }
@@ -164,6 +169,10 @@ TEST_F(datastore_replication_test, open_control_channel_with_no_endpoint) {
 TEST_F(datastore_replication_test, open_control_channel_via_datastore_ready) {
     gen_datastore();
     EXPECT_EQ(datastore_->get_impl()->get_control_channel(), nullptr);
+    // ready() の前は、レプリカは「ない」。ログチャネルごとの接続は、create_channel() が、設定に従って作っている
+    EXPECT_FALSE(datastore_->get_impl()->has_replica());
+    EXPECT_NE(lc0_->get_impl()->get_replica_connector(), nullptr);
+    EXPECT_NE(lc1_->get_impl()->get_replica_connector(), nullptr);
     datastore_->ready();
     EXPECT_NE(datastore_->get_impl()->get_control_channel(), nullptr);
     EXPECT_TRUE(datastore_->get_impl()->has_replica());

@@ -71,14 +71,9 @@ datastore_impl::datastore_impl()
                  << (async_group_commit_enabled_ ? "enabled" : "disabled");
     initialize_rdma_slots();
 
-    // レプリカの有無の初期値。
-    // tcp モードでは、ready() より前の create_channel() が、ログチャネルごとの接続を作るかどうかを
-    // この値で決める。そのため、エンドポイントが有効なら、ここで「ある」にしておく。
-    // rdma モードでは、接続をすべて ready() の中で作るので、確立に成功した時点で「ある」にする。
-    bool has_replica = replication_config_result_.config.mode() == replication_mode::tcp
-        && replication_endpoint_.is_valid();
-    replica_exists_.store(has_replica, std::memory_order_release);
-    LOG_LP(INFO) << "Replica " << (has_replica ? "enabled" : "disabled")
+    // レプリカの有無の印 (replica_exists_) は、ここでは「ない」のままにする。どのモードでも、レプリカとの接続の
+    // 確立に成功した時点で「ある」にする
+    LOG_LP(INFO) << "TCP replication endpoint " << (has_tcp_replication_endpoint() ? "enabled" : "disabled")
                     << "; endpoint valid: " << replication_endpoint_.is_valid();
     LOG_LP(INFO) << "Log transfer mode: " << log_transfer_mode_result_.mode;
     LOG_LP(INFO) << "Replication mode: " << replication_config_result_.config.mode();
@@ -349,6 +344,10 @@ bool datastore_impl::has_replica() const noexcept {
     return exists;
 }
 
+bool datastore_impl::has_tcp_replication_endpoint() const noexcept {
+    return replication_config_result_.config.mode() == replication_mode::tcp && replication_endpoint_.is_valid();
+}
+
 // Disables the replica.
 void datastore_impl::disable_replica() noexcept {
     replica_exists_.store(false, std::memory_order_release);
@@ -399,6 +398,10 @@ bool datastore_impl::send_session_begin() {
     return true;
 }
 
+void datastore_impl::set_replica_exists_for_test() noexcept {
+    replica_exists_.store(true, std::memory_order_release);
+}
+
 // Method to open the control channel
 bool datastore_impl::open_control_channel() {
     TRACE_START;
@@ -415,6 +418,7 @@ bool datastore_impl::open_control_channel() {
         return false;
     }
 
+    replica_exists_.store(true, std::memory_order_release);
     LOG_LP(INFO) << "Control channel successfully opened to " << replication_endpoint_.host()
                  << ":" << replication_endpoint_.port();
     TRACE_END;
@@ -571,8 +575,8 @@ std::shared_ptr<replica_connector> datastore_impl::get_control_channel() const n
 
 std::unique_ptr<replication::replica_connector> datastore_impl::create_log_channel_connector(datastore& ds, std::uint64_t channel_id) {
     TRACE_START;
-    if (!replica_exists_.load(std::memory_order_acquire)) {
-        TRACE_END << "No replica exists, cannot create log channel connector.";
+    if (!has_tcp_replication_endpoint()) {
+        TRACE_END << "No TCP replication endpoint, cannot create log channel connector.";
         return nullptr;
     }
     if (log_channel_connector_factory_for_test_) {

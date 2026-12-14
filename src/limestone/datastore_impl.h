@@ -238,10 +238,18 @@ public:
     void end_compaction() noexcept;
 
     // Returns true if a replica exists.
+    // どのモードでも、レプリカとの接続の確立に成功した時点で true になる。構築の時点では false である
     [[nodiscard]] bool has_replica() const noexcept;
+
+    // tcp モードのレプリケーションで、エンドポイントが有効なら true を返す。
+    // 接続を作る設定かどうかを表す。レプリカとつながっているかどうか (has_replica()) とは別である
+    [[nodiscard]] bool has_tcp_replication_endpoint() const noexcept;
 
     // Disables the replica.
     void disable_replica() noexcept;
+
+    // レプリカとの接続を確立せずに、レプリカが「ある」状態にする (テスト専用)
+    void set_replica_exists_for_test() noexcept;
 
     // Method to open the control channel
     [[nodiscard]] bool open_control_channel();

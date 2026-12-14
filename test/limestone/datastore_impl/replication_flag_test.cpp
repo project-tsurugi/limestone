@@ -31,13 +31,16 @@ protected:
 TEST_F(replication_flag_test, initial_has_no_replica_when_env_not_set) {
     datastore_impl datastore;
     EXPECT_FALSE(datastore.has_replica());
+    EXPECT_FALSE(datastore.has_tcp_replication_endpoint());
 }
 
-TEST_F(replication_flag_test, initial_has_replica_when_valid_endpoint) {
+// 構築の直後は、エンドポイントが有効でも、レプリカは「ない」。接続の確立に成功した時点で「ある」になる
+TEST_F(replication_flag_test, initial_has_no_replica_even_with_valid_endpoint) {
     log_transfer_environment_.log_transfer_mode = "replication-tcp";
     log_transfer_environment_.tcp_endpoint = "tcp://localhost:1234";
     datastore_impl datastore;
-    EXPECT_TRUE(datastore.has_replica());
+    EXPECT_FALSE(datastore.has_replica());
+    EXPECT_TRUE(datastore.has_tcp_replication_endpoint());
 }
 
 TEST_F(replication_flag_test, initial_has_no_replica_when_invalid_endpoint) {
@@ -45,16 +48,15 @@ TEST_F(replication_flag_test, initial_has_no_replica_when_invalid_endpoint) {
     log_transfer_environment_.tcp_endpoint = "invalid://endpoint";
     datastore_impl datastore;
     EXPECT_FALSE(datastore.has_replica());
+    EXPECT_FALSE(datastore.has_tcp_replication_endpoint());
 }
 
-TEST_F(replication_flag_test, disable_replica_sets_has_replica_false) {
-    log_transfer_environment_.log_transfer_mode = "replication-tcp";
+// エンドポイントがあっても、tcp モードのレプリケーションでなければ、接続を作る設定にならない
+TEST_F(replication_flag_test, tcp_replication_endpoint_requires_tcp_mode) {
     log_transfer_environment_.tcp_endpoint = "tcp://localhost:1234";
     datastore_impl datastore;
-    EXPECT_TRUE(datastore.has_replica());
-
-    datastore.disable_replica();
     EXPECT_FALSE(datastore.has_replica());
+    EXPECT_FALSE(datastore.has_tcp_replication_endpoint());
 }
 
 TEST_F(replication_flag_test, async_flags_default_are_false) {

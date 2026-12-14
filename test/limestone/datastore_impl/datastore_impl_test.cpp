@@ -175,6 +175,8 @@ TEST_F(datastore_impl_test, propagate_group_commit_uses_sender_and_master_flag) 
 
     datastore_impl datastore;
 
+    // レプリカとの接続は作らない。送信はテスト用の関数に差し替えるので、レプリカが「ある」状態だけを作る
+    datastore.set_replica_exists_for_test();
     datastore.set_group_commit_sender_for_tests([](uint64_t) { return false; });
     EXPECT_FALSE(datastore.propagate_group_commit(1));
 
@@ -205,6 +207,8 @@ TEST_F(datastore_impl_test, altimeter_wal_shipped_log_written) {
         datastore.set_db_name("db-alpha");
         datastore.set_pid(::getpid());
 
+        // レプリカとの接続は作らない。送信はテスト用の関数に差し替えるので、レプリカが「ある」状態だけを作る
+        datastore.set_replica_exists_for_test();
         datastore.set_group_commit_sender_for_tests([](uint64_t) { return false; });
         EXPECT_FALSE(datastore.propagate_group_commit(100));
 
@@ -239,6 +243,8 @@ TEST_F(datastore_impl_test, altimeter_wal_shipped_log_failure_written) {
         datastore.set_db_name("db-alpha");
         datastore.set_pid(::getpid());
 
+        // レプリカとの接続は作らない。送信はテスト用の関数に差し替えるので、レプリカが「ある」状態だけを作る
+        datastore.set_replica_exists_for_test();
         datastore.set_group_commit_sender_for_tests([](uint64_t) { return false; });
         EXPECT_FALSE(datastore.propagate_group_commit(200));
     }

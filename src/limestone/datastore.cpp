@@ -778,12 +778,14 @@ log_channel& datastore::create_channel() {
         return std::unique_ptr<log_channel>(new log_channel(location_, assigned_id, *this));
     });
 
+    // tcp モードのレプリケーションでは、ログチャネルごとに、レプリカへの TCP の接続を作る。ここは ready() より
+    // 前なので、レプリカとの接続はまだ確立していない。接続を作るかどうかは、設定 (tcp モードで、エンドポイントが
+    // 有効) で決める。
     // In RDMA mode the per-channel TCP socket is unnecessary: log_channel
     // registration on the replica side is done by the TCP-less establishment
     // (establish_rdma_session), and replication data and ACKs both flow over
-    // RDMA. Skip opening a connector to avoid leaving an idle TCP session per
-    // log channel.
-    if (impl_->has_replica() && impl_->is_master() && ! impl_->is_rdma_enabled()) {
+    // RDMA.
+    if (impl_->has_tcp_replication_endpoint() && impl_->is_master()) {
         auto connector = impl_->create_log_channel_connector(*this, id);
         if (connector) {
             channel.get_impl()->set_replica_connector(std::move(connector));

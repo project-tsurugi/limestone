@@ -509,6 +509,8 @@ TEST_F(datastore_test, altimeter_wal_shipped_log_written) { // NOLINT
         auto* impl = datastore_->get_impl();
         ASSERT_NE(impl, nullptr);
 
+        // レプリカとの接続は作らない。送信はテスト用の関数に差し替えるので、レプリカが「ある」状態だけを作る
+        impl->set_replica_exists_for_test();
         impl->set_group_commit_sender_for_tests([](uint64_t) { return false; });
         EXPECT_FALSE(impl->propagate_group_commit(100));
 
