@@ -42,6 +42,7 @@
 #include "compaction_worker_launcher.h"
 #include "file_operations.h"
 #include "locator/locator_settings.h"
+#include "log_transfer_environment.h"
 #include "log_transfer_mode.h"
 #include "manifest.h"
 #include "replication/replica_connector.h"
@@ -127,6 +128,15 @@ public:
     /// @param ops the file_operations to use. It must be valid until the datastores using it are destroyed. nullptr
     ///        restores the default (real_file_operations)
     static void set_file_operations_for_test(limestone::internal::file_operations* ops) noexcept;
+
+    /// @brief 以後に作る datastore が使う、環境変数の値の写しを差し替える (テスト専用)
+    /// @param environment 使う写し。datastore は、構築のときに内容を写し取る。構築のたびに読むので、差し替えを
+    ///        外すまで有効であること。nullptr で、既定 (環境変数を読む) に戻す
+    static void set_log_transfer_environment_for_test(
+        limestone::internal::log_transfer_environment const* environment) noexcept;
+
+    /// @brief この datastore が構築のときに得た、環境変数の値の写しを返す
+    [[nodiscard]] limestone::internal::log_transfer_environment const& log_transfer_environment() const noexcept;
 
     /// @brief sets the settings of the sort other than the threads. The datastore sets the checked values at its
     ///        construction
@@ -724,16 +734,26 @@ private:
     // Guards log_channels_ and log_channel_id_ during registration.
     std::mutex mtx_channel_{};
 
-    // Replication endpoint to retrieve connection info
-    replication::replication_endpoint replication_endpoint_;
+    // 環境変数の値の写し。テストが差し替えていれば、その内容を使う。環境変数を読むのは、ここだけである。
+    // 以下のメンバの初期化に使うので、それらより前に宣言する
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+    static inline limestone::internal::log_transfer_environment const* log_transfer_environment_for_test_ = nullptr;
+    limestone::internal::log_transfer_environment log_transfer_environment_{
+        log_transfer_environment_for_test_ != nullptr
+            ? *log_transfer_environment_for_test_
+            : limestone::internal::read_log_transfer_environment()};
 
-    // 環境変数から読んだ、モードの指定。replication_config_result_ より前に宣言する (初期化に使うため)
+    // Replication endpoint to retrieve connection info
+    replication::replication_endpoint replication_endpoint_{log_transfer_environment_.tcp_endpoint};
+
+    // モードの指定。replication_config_result_ より前に宣言する (初期化に使うため)
     internal::log_transfer_mode_parse_result log_transfer_mode_result_{
-        internal::load_log_transfer_mode_from_environment()};
+        internal::parse_log_transfer_mode(log_transfer_environment_.log_transfer_mode)};
 
     // Replication mode and RDMA handshake settings loaded from the environment
     replication::replication_config_parse_result replication_config_result_{
-        replication::load_replication_config_from_environment(log_transfer_mode_result_.mode)};
+        replication::load_replication_config_from_environment(
+            log_transfer_environment_, log_transfer_mode_result_.mode)};
 
     // Environment variable flags
     bool async_session_close_enabled_;

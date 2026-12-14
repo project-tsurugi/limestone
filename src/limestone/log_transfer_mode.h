@@ -71,10 +71,4 @@ struct log_transfer_mode_parse_result {
  */
 [[nodiscard]] log_transfer_mode_parse_result parse_log_transfer_mode(std::optional<std::string> const& text);
 
-/**
- * @brief 環境変数 TSURUGI_LOG_TRANSFER_MODE からモードを読む。
- * @return 読んだモード、または失敗の理由
- */
-[[nodiscard]] log_transfer_mode_parse_result load_log_transfer_mode_from_environment();
-
 } // namespace limestone::internal

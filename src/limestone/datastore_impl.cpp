@@ -60,8 +60,8 @@ namespace limestone::api {
 datastore_impl::datastore_impl()
     : backup_counter_(0)
     , replica_exists_(false)
-    , async_session_close_enabled_(std::getenv("REPLICATION_ASYNC_SESSION_CLOSE") != nullptr)
-    , async_group_commit_enabled_(std::getenv("REPLICATION_ASYNC_GROUP_COMMIT") != nullptr)
+    , async_session_close_enabled_(log_transfer_environment_.async_session_close.has_value())
+    , async_group_commit_enabled_(log_transfer_environment_.async_group_commit.has_value())
     , rdma_slot_count_(std::nullopt)
     , migration_info_(std::nullopt)
 {
@@ -150,6 +150,15 @@ void datastore_impl::set_current_compacted_file_name(std::optional<std::string> 
 
 limestone::internal::file_operations& datastore_impl::file_ops() const noexcept {
     return *file_ops_;
+}
+
+void datastore_impl::set_log_transfer_environment_for_test(
+    limestone::internal::log_transfer_environment const* environment) noexcept {
+    log_transfer_environment_for_test_ = environment;
+}
+
+limestone::internal::log_transfer_environment const& datastore_impl::log_transfer_environment() const noexcept {
+    return log_transfer_environment_;
 }
 
 void datastore_impl::set_file_operations_for_test(limestone::internal::file_operations* ops) noexcept {
@@ -705,11 +714,11 @@ std::optional<std::int32_t> datastore_impl::rdma_slot_count() const noexcept {
 }
 
 void datastore_impl::initialize_rdma_slots() {
-    const char* env_val = std::getenv("REPLICATION_RDMA_SLOTS");
-    if (env_val == nullptr) {
+    if (!log_transfer_environment_.rdma_slots.has_value()) {
         LOG_LP(INFO) << "REPLICATION_RDMA_SLOTS: not set; RDMA replication disabled";
         return;
     }
+    const char* env_val = log_transfer_environment_.rdma_slots->c_str();
 
     bool all_whitespace = true;
     std::string_view env_view{env_val};

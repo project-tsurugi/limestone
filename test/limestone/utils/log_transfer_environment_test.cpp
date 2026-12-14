@@ -1,0 +1,101 @@
+/*
+ * Copyright 2022-2026 Project Tsurugi.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#include <array>
+#include <cstdlib>
+
+#include <gtest/gtest.h>
+
+#include "log_transfer_environment.h"
+
+namespace limestone::testing {
+
+using limestone::internal::log_transfer_environment;
+using limestone::internal::read_log_transfer_environment;
+
+// 環境変数を実際に設定して、読み込みを確かめる。
+// このテストは、datastore を作らない。裏のスレッドがいないので、setenv を呼んでも getenv と競合しない
+class log_transfer_environment_test : public ::testing::Test {
+protected:
+    static constexpr std::array<char const*, 7> names{
+        "TSURUGI_LOG_TRANSFER_MODE",
+        "TSURUGI_RDMA_HANDSHAKE_SOCKET",
+        "TSURUGI_RDMA_SERVICE_ID",
+        "REPLICATION_RDMA_SLOTS",
+        "TSURUGI_TCP_ENDPOINT",
+        "REPLICATION_ASYNC_SESSION_CLOSE",
+        "REPLICATION_ASYNC_GROUP_COMMIT",
+    };
+
+    void SetUp() override {
+        clear_environment();
+    }
+
+    void TearDown() override {
+        clear_environment();
+    }
+
+    static void clear_environment() {
+        for (char const* name : names) {
+            unsetenv(name);
+        }
+    }
+};
+
+TEST_F(log_transfer_environment_test, unset_variables_are_nullopt) {
+    log_transfer_environment environment = read_log_transfer_environment();
+    EXPECT_FALSE(environment.log_transfer_mode.has_value());
+    EXPECT_FALSE(environment.rdma_handshake_socket.has_value());
+    EXPECT_FALSE(environment.rdma_service_id.has_value());
+    EXPECT_FALSE(environment.rdma_slots.has_value());
+    EXPECT_FALSE(environment.tcp_endpoint.has_value());
+    EXPECT_FALSE(environment.async_session_close.has_value());
+    EXPECT_FALSE(environment.async_group_commit.has_value());
+}
+
+// それぞれの環境変数が、対応するメンバに入る (取り違えがない)
+TEST_F(log_transfer_environment_test, each_variable_is_read_into_its_member) {
+    setenv("TSURUGI_LOG_TRANSFER_MODE", "mode", 1);
+    setenv("TSURUGI_RDMA_HANDSHAKE_SOCKET", "socket", 1);
+    setenv("TSURUGI_RDMA_SERVICE_ID", "service_id", 1);
+    setenv("REPLICATION_RDMA_SLOTS", "slots", 1);
+    setenv("TSURUGI_TCP_ENDPOINT", "endpoint", 1);
+    setenv("REPLICATION_ASYNC_SESSION_CLOSE", "session_close", 1);
+    setenv("REPLICATION_ASYNC_GROUP_COMMIT", "group_commit", 1);
+
+    log_transfer_environment environment = read_log_transfer_environment();
+    EXPECT_EQ(environment.log_transfer_mode, "mode");
+    EXPECT_EQ(environment.rdma_handshake_socket, "socket");
+    EXPECT_EQ(environment.rdma_service_id, "service_id");
+    EXPECT_EQ(environment.rdma_slots, "slots");
+    EXPECT_EQ(environment.tcp_endpoint, "endpoint");
+    EXPECT_EQ(environment.async_session_close, "session_close");
+    EXPECT_EQ(environment.async_group_commit, "group_commit");
+}
+
+// 空の値で設定されている環境変数は、未設定と区別して、空文字列になる
+TEST_F(log_transfer_environment_test, empty_value_is_distinguished_from_unset) {
+    setenv("TSURUGI_LOG_TRANSFER_MODE", "", 1);
+    setenv("REPLICATION_ASYNC_SESSION_CLOSE", "", 1);
+
+    log_transfer_environment environment = read_log_transfer_environment();
+    ASSERT_TRUE(environment.log_transfer_mode.has_value());
+    EXPECT_TRUE(environment.log_transfer_mode->empty());
+    ASSERT_TRUE(environment.async_session_close.has_value());
+    EXPECT_FALSE(environment.async_group_commit.has_value());
+}
+
+} // namespace limestone::testing

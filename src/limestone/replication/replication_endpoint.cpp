@@ -15,6 +15,7 @@
  */
 
  #include "replication_endpoint.h"
+#include <log_transfer_environment.h>
 #include <cstdlib>
 #include <netdb.h>
 #include <arpa/inet.h>
@@ -23,20 +24,22 @@
 
 namespace limestone::replication {
 
-replication_endpoint::replication_endpoint() {
+replication_endpoint::replication_endpoint()
+    : replication_endpoint(limestone::internal::read_log_transfer_environment().tcp_endpoint) {
+}
+
+replication_endpoint::replication_endpoint(std::optional<std::string> const& endpoint_text) {
     // Prepare default dummy sockaddr_in.
     std::memset(&sockaddr_, 0, sizeof(sockaddr_));
     sockaddr_.sin_family = AF_INET;
     sockaddr_.sin_port = 0;
     sockaddr_.sin_addr.s_addr = inet_addr("0.0.0.0");
 
-    // Retrieve the TSURUGI_TCP_ENDPOINT environment variable.
-    // このクラスは、モード (TSURUGI_LOG_TRANSFER_MODE) を見ずに、常に読む。
-    // 読んだ結果を使うかどうかは、利用側がモードで決める
-    const char* env_val = std::getenv("TSURUGI_TCP_ENDPOINT");
-    if (env_val) {
+    // このクラスは、モード (TSURUGI_LOG_TRANSFER_MODE) を見ずに、TSURUGI_TCP_ENDPOINT の値を常に解釈する。
+    // 解釈した結果を使うかどうかは、利用側がモードで決める
+    if (endpoint_text.has_value()) {
         env_defined_ = true;
-        endpoint_is_valid_ = parse_endpoint(std::string(env_val));
+        endpoint_is_valid_ = parse_endpoint(*endpoint_text);
     }
 }
 

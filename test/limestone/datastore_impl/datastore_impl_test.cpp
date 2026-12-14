@@ -15,6 +15,7 @@
  */
 #include <gtest/gtest.h>
 #include <limestone/datastore_impl.h>
+#include "test_log_transfer_environment.h"
 #include <limestone/manifest.h>
 
 #include <cstdlib>
@@ -33,13 +34,11 @@ namespace limestone::api {
 
 class datastore_impl_test : public ::testing::Test {
 protected:
+    // datastore へ渡す、環境変数の値の写し (setenv の代わり)
+    limestone::testing::test_log_transfer_environment log_transfer_environment_{};
+
     datastore_impl_test() = default;
     ~datastore_impl_test() override = default;
-    void TearDown() override
-    {
-        unsetenv("TSURUGI_TCP_ENDPOINT");
-        unsetenv("TSURUGI_LOG_TRANSFER_MODE");
-    }
 };
 
 #ifdef ENABLE_ALTIMETER
@@ -171,8 +170,8 @@ TEST_F(datastore_impl_test, generate_reference_tag_deterministic_and_unique) {
 }
 
 TEST_F(datastore_impl_test, propagate_group_commit_uses_sender_and_master_flag) {
-    setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-tcp", 1);
-    setenv("TSURUGI_TCP_ENDPOINT", "tcp://127.0.0.1:12345", 1);
+    log_transfer_environment_.log_transfer_mode = "replication-tcp";
+    log_transfer_environment_.tcp_endpoint = "tcp://127.0.0.1:12345";
 
     datastore_impl datastore;
 
@@ -185,14 +184,12 @@ TEST_F(datastore_impl_test, propagate_group_commit_uses_sender_and_master_flag) 
     datastore.set_replica_role();
     EXPECT_FALSE(datastore.propagate_group_commit(3));
 
-    unsetenv("TSURUGI_TCP_ENDPOINT");
-    unsetenv("TSURUGI_LOG_TRANSFER_MODE");
 }
 
 #ifdef ENABLE_ALTIMETER
 TEST_F(datastore_impl_test, altimeter_wal_shipped_log_written) {
-    setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-tcp", 1);
-    setenv("TSURUGI_TCP_ENDPOINT", "tcp://127.0.0.1:12345", 1);
+    log_transfer_environment_.log_transfer_mode = "replication-tcp";
+    log_transfer_environment_.tcp_endpoint = "tcp://127.0.0.1:12345";
     if (system("rm -rf /tmp/datastore_impl_test") != 0) {
         std::cerr << "cannot remove directory" << std::endl;
     }
@@ -222,13 +219,11 @@ TEST_F(datastore_impl_test, altimeter_wal_shipped_log_written) {
     EXPECT_NE(contents.find("result:1"), std::string::npos);
     EXPECT_NE(contents.find("result:2"), std::string::npos);
 
-    unsetenv("TSURUGI_TCP_ENDPOINT");
-    unsetenv("TSURUGI_LOG_TRANSFER_MODE");
 }
 
 TEST_F(datastore_impl_test, altimeter_wal_shipped_log_failure_written) {
-    setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-tcp", 1);
-    setenv("TSURUGI_TCP_ENDPOINT", "tcp://127.0.0.1:12345", 1);
+    log_transfer_environment_.log_transfer_mode = "replication-tcp";
+    log_transfer_environment_.tcp_endpoint = "tcp://127.0.0.1:12345";
     if (system("rm -rf /tmp/datastore_impl_test") != 0) {
         std::cerr << "cannot remove directory" << std::endl;
     }
@@ -253,8 +248,6 @@ TEST_F(datastore_impl_test, altimeter_wal_shipped_log_failure_written) {
     EXPECT_NE(contents.find("wal_version:200"), std::string::npos);
     EXPECT_NE(contents.find("result:2"), std::string::npos);
 
-    unsetenv("TSURUGI_TCP_ENDPOINT");
-    unsetenv("TSURUGI_LOG_TRANSFER_MODE");
 }
 #endif
 #ifdef LIMESTONE_ENABLE_RDMA

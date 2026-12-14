@@ -16,6 +16,7 @@
 
  #pragma once
 
+ #include <optional>
  #include <string>
  #include <regex>
  #include <netinet/in.h>
@@ -42,6 +43,10 @@
      /// the resolved IP and sockaddr_in are generated.
      /// Otherwise, default dummy values ("0.0.0.0" and port 0) remain.
      replication_endpoint();
+
+     /// 環境変数を読まずに、TSURUGI_TCP_ENDPOINT の値から作る。
+     /// @param endpoint_text 環境変数の値。設定されていなければ std::nullopt
+     explicit replication_endpoint(std::optional<std::string> const& endpoint_text);
 
      /// Returns true if the environment variable is defined.
      [[nodiscard]] bool env_defined() const;

@@ -20,6 +20,7 @@
 #include <gtest/gtest.h>
 
 #include "datastore_impl.h"
+#include "test_log_transfer_environment.h"
 #include "test_root.h"
 #include <limestone/api/limestone_exception.h>
 
@@ -31,25 +32,8 @@ using limestone::replication::replication_mode;
 
 class replication_config_loader_test : public ::testing::Test {
 protected:
-    void SetUp() override {
-        clear_env();
-    }
-
-    void TearDown() override {
-        clear_env();
-    }
-
-    static void clear_env() {
-        unsetenv("TSURUGI_LOG_TRANSFER_MODE");
-        unsetenv("TSURUGI_RDMA_HANDSHAKE_SOCKET");
-        unsetenv("TSURUGI_RDMA_SERVICE_ID");
-        unsetenv("TSURUGI_TCP_ENDPOINT");
-        unsetenv("REPLICATION_RDMA_SLOTS");
-    }
-
-    static void set_env(char const* name, char const* value) {
-        setenv(name, value, 1);
-    }
+    // 設定の読み込みと datastore へ渡す、環境変数の値の写し (setenv の代わり)
+    limestone::testing::test_log_transfer_environment log_transfer_environment_{};
 
     static limestone::api::configuration make_conf() {
         if (system("rm -rf /tmp/replication_config_loader_test") != 0) {
@@ -65,56 +49,56 @@ protected:
 };
 
 TEST_F(replication_config_loader_test, no_env_means_replication_disabled) {
-    auto result = load_replication_config_from_environment(log_transfer_mode::none);
+    auto result = load_replication_config_from_environment(log_transfer_environment_, log_transfer_mode::none);
     EXPECT_TRUE(result.ok);
     EXPECT_EQ(result.config.mode(), replication_mode::none);
 }
 
 // モードが none のときは、接続の設定の環境変数を参照しない (値が不正でも、失敗にしない)
 TEST_F(replication_config_loader_test, mode_none_ignores_connection_env) {
-    set_env("TSURUGI_TCP_ENDPOINT", "tcp://localhost:12345");
-    set_env("TSURUGI_RDMA_HANDSHAKE_SOCKET", "/tmp/hs.sock");
-    set_env("TSURUGI_RDMA_SERVICE_ID", "abc");
-    auto result = load_replication_config_from_environment(log_transfer_mode::none);
+    log_transfer_environment_.tcp_endpoint = "tcp://localhost:12345";
+    log_transfer_environment_.rdma_handshake_socket = "/tmp/hs.sock";
+    log_transfer_environment_.rdma_service_id = "abc";
+    auto result = load_replication_config_from_environment(log_transfer_environment_, log_transfer_mode::none);
     EXPECT_TRUE(result.ok);
     EXPECT_EQ(result.config.mode(), replication_mode::none);
 }
 
 TEST_F(replication_config_loader_test, mode_remote_recovery_ignores_connection_env) {
-    set_env("TSURUGI_TCP_ENDPOINT", "tcp://localhost:12345");
-    set_env("TSURUGI_RDMA_SERVICE_ID", "abc");
-    auto result = load_replication_config_from_environment(log_transfer_mode::remote_recovery_rdma);
+    log_transfer_environment_.tcp_endpoint = "tcp://localhost:12345";
+    log_transfer_environment_.rdma_service_id = "abc";
+    auto result = load_replication_config_from_environment(log_transfer_environment_, log_transfer_mode::remote_recovery_rdma);
     EXPECT_TRUE(result.ok);
     EXPECT_EQ(result.config.mode(), replication_mode::none);
 }
 
 TEST_F(replication_config_loader_test, tcp_mode_reads_endpoint_env) {
-    set_env("TSURUGI_TCP_ENDPOINT", "tcp://localhost:12345");
-    auto result = load_replication_config_from_environment(log_transfer_mode::replication_tcp);
+    log_transfer_environment_.tcp_endpoint = "tcp://localhost:12345";
+    auto result = load_replication_config_from_environment(log_transfer_environment_, log_transfer_mode::replication_tcp);
     EXPECT_TRUE(result.ok);
     EXPECT_EQ(result.config.mode(), replication_mode::tcp);
 }
 
 TEST_F(replication_config_loader_test, tcp_mode_without_endpoint_env_is_rejected) {
-    auto result = load_replication_config_from_environment(log_transfer_mode::replication_tcp);
+    auto result = load_replication_config_from_environment(log_transfer_environment_, log_transfer_mode::replication_tcp);
     EXPECT_FALSE(result.ok);
     EXPECT_EQ(result.config.mode(), replication_mode::none);
 }
 
 // tcp モードでは、RDMA の接続の設定の環境変数を参照しない (値が不正でも、失敗にしない)
 TEST_F(replication_config_loader_test, tcp_mode_ignores_rdma_env) {
-    set_env("TSURUGI_TCP_ENDPOINT", "tcp://localhost:12345");
-    set_env("TSURUGI_RDMA_HANDSHAKE_SOCKET", "");
-    set_env("TSURUGI_RDMA_SERVICE_ID", "abc");
-    auto result = load_replication_config_from_environment(log_transfer_mode::replication_tcp);
+    log_transfer_environment_.tcp_endpoint = "tcp://localhost:12345";
+    log_transfer_environment_.rdma_handshake_socket = "";
+    log_transfer_environment_.rdma_service_id = "abc";
+    auto result = load_replication_config_from_environment(log_transfer_environment_, log_transfer_mode::replication_tcp);
     EXPECT_TRUE(result.ok);
     EXPECT_EQ(result.config.mode(), replication_mode::tcp);
 }
 
 // 接続の設定があっても、モードの指定がなければ、通常の起動になる
 TEST_F(replication_config_loader_test, datastore_ignores_connection_env_without_mode) {
-    set_env("TSURUGI_TCP_ENDPOINT", "tcp://localhost:12345");
-    set_env("TSURUGI_RDMA_SERVICE_ID", "abc");
+    log_transfer_environment_.tcp_endpoint = "tcp://localhost:12345";
+    log_transfer_environment_.rdma_service_id = "abc";
     auto conf = make_conf();
     limestone::api::datastore_test ds{conf};
     EXPECT_FALSE(ds.get_impl()->is_replication_configured());
@@ -122,13 +106,13 @@ TEST_F(replication_config_loader_test, datastore_ignores_connection_env_without_
 }
 
 TEST_F(replication_config_loader_test, datastore_construction_fails_on_invalid_mode) {
-    set_env("TSURUGI_LOG_TRANSFER_MODE", "replication");
+    log_transfer_environment_.log_transfer_mode = "replication";
     auto conf = make_conf();
     EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception);
 }
 
 TEST_F(replication_config_loader_test, datastore_construction_fails_in_tcp_mode_without_endpoint) {
-    set_env("TSURUGI_LOG_TRANSFER_MODE", "replication-tcp");
+    log_transfer_environment_.log_transfer_mode = "replication-tcp";
     auto conf = make_conf();
     EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception);
 }
@@ -138,9 +122,9 @@ TEST_F(replication_config_loader_test, datastore_construction_fails_in_tcp_mode_
 // startup error. The check does not depend on the build configuration
 // (ENABLE_RDMA ON/OFF).
 TEST_F(replication_config_loader_test, datastore_construction_fails_in_tcp_mode_with_slots) {
-    set_env("TSURUGI_LOG_TRANSFER_MODE", "replication-tcp");
-    set_env("TSURUGI_TCP_ENDPOINT", "tcp://localhost:12345");
-    set_env("REPLICATION_RDMA_SLOTS", "128");
+    log_transfer_environment_.log_transfer_mode = "replication-tcp";
+    log_transfer_environment_.tcp_endpoint = "tcp://localhost:12345";
+    log_transfer_environment_.rdma_slots = "128";
     auto conf = make_conf();
     EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception);
 }
@@ -148,9 +132,9 @@ TEST_F(replication_config_loader_test, datastore_construction_fails_in_tcp_mode_
 // The check is based on the presence of the env var, so an invalid value is
 // rejected at startup all the same (no silent start as pure TCP).
 TEST_F(replication_config_loader_test, datastore_construction_fails_in_tcp_mode_with_invalid_slots) {
-    set_env("TSURUGI_LOG_TRANSFER_MODE", "replication-tcp");
-    set_env("TSURUGI_TCP_ENDPOINT", "tcp://localhost:12345");
-    set_env("REPLICATION_RDMA_SLOTS", "abc");
+    log_transfer_environment_.log_transfer_mode = "replication-tcp";
+    log_transfer_environment_.tcp_endpoint = "tcp://localhost:12345";
+    log_transfer_environment_.rdma_slots = "abc";
     auto conf = make_conf();
     EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception);
 }
@@ -158,9 +142,9 @@ TEST_F(replication_config_loader_test, datastore_construction_fails_in_tcp_mode_
 #ifdef LIMESTONE_ENABLE_RDMA
 
 TEST_F(replication_config_loader_test, rdma_mode_reads_socket_and_service_id_env) {
-    set_env("TSURUGI_RDMA_HANDSHAKE_SOCKET", "/tmp/hs.sock");
-    set_env("TSURUGI_RDMA_SERVICE_ID", "100");
-    auto result = load_replication_config_from_environment(log_transfer_mode::replication_rdma);
+    log_transfer_environment_.rdma_handshake_socket = "/tmp/hs.sock";
+    log_transfer_environment_.rdma_service_id = "100";
+    auto result = load_replication_config_from_environment(log_transfer_environment_, log_transfer_mode::replication_rdma);
     EXPECT_TRUE(result.ok);
     EXPECT_EQ(result.config.mode(), replication_mode::rdma);
     EXPECT_EQ(result.config.handshake_socket_path(), "/tmp/hs.sock");
@@ -169,61 +153,61 @@ TEST_F(replication_config_loader_test, rdma_mode_reads_socket_and_service_id_env
 
 // rdma モードでは、TCP の接続の設定の環境変数を参照しない
 TEST_F(replication_config_loader_test, rdma_mode_ignores_endpoint_env) {
-    set_env("TSURUGI_RDMA_HANDSHAKE_SOCKET", "/tmp/hs.sock");
-    set_env("TSURUGI_RDMA_SERVICE_ID", "100");
-    set_env("TSURUGI_TCP_ENDPOINT", "tcp://localhost:12345");
-    auto result = load_replication_config_from_environment(log_transfer_mode::replication_rdma);
+    log_transfer_environment_.rdma_handshake_socket = "/tmp/hs.sock";
+    log_transfer_environment_.rdma_service_id = "100";
+    log_transfer_environment_.tcp_endpoint = "tcp://localhost:12345";
+    auto result = load_replication_config_from_environment(log_transfer_environment_, log_transfer_mode::replication_rdma);
     EXPECT_TRUE(result.ok);
     EXPECT_EQ(result.config.mode(), replication_mode::rdma);
 }
 
 TEST_F(replication_config_loader_test, malformed_service_id_env_is_rejected) {
-    set_env("TSURUGI_RDMA_HANDSHAKE_SOCKET", "/tmp/hs.sock");
-    set_env("TSURUGI_RDMA_SERVICE_ID", "abc");
-    auto result = load_replication_config_from_environment(log_transfer_mode::replication_rdma);
+    log_transfer_environment_.rdma_handshake_socket = "/tmp/hs.sock";
+    log_transfer_environment_.rdma_service_id = "abc";
+    auto result = load_replication_config_from_environment(log_transfer_environment_, log_transfer_mode::replication_rdma);
     EXPECT_FALSE(result.ok);
     EXPECT_NE(result.error_message.find("TSURUGI_RDMA_SERVICE_ID"), std::string::npos);
     EXPECT_EQ(result.config.mode(), replication_mode::none);
 }
 
 TEST_F(replication_config_loader_test, datastore_construction_fails_on_invalid_config) {
-    set_env("TSURUGI_LOG_TRANSFER_MODE", "replication-rdma");
-    set_env("TSURUGI_RDMA_SERVICE_ID", "100");
+    log_transfer_environment_.log_transfer_mode = "replication-rdma";
+    log_transfer_environment_.rdma_service_id = "100";
     auto conf = make_conf();
     EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception);
 }
 
 TEST_F(replication_config_loader_test, datastore_construction_fails_in_rdma_mode_without_slots) {
-    set_env("TSURUGI_LOG_TRANSFER_MODE", "replication-rdma");
-    set_env("TSURUGI_RDMA_HANDSHAKE_SOCKET", "/tmp/hs.sock");
-    set_env("TSURUGI_RDMA_SERVICE_ID", "100");
+    log_transfer_environment_.log_transfer_mode = "replication-rdma";
+    log_transfer_environment_.rdma_handshake_socket = "/tmp/hs.sock";
+    log_transfer_environment_.rdma_service_id = "100";
     auto conf = make_conf();
     EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception);
 }
 
 TEST_F(replication_config_loader_test, datastore_construction_fails_on_invalid_slots_in_rdma_mode) {
-    set_env("TSURUGI_LOG_TRANSFER_MODE", "replication-rdma");
-    set_env("TSURUGI_RDMA_HANDSHAKE_SOCKET", "/tmp/hs.sock");
-    set_env("TSURUGI_RDMA_SERVICE_ID", "100");
-    set_env("REPLICATION_RDMA_SLOTS", "abc");
+    log_transfer_environment_.log_transfer_mode = "replication-rdma";
+    log_transfer_environment_.rdma_handshake_socket = "/tmp/hs.sock";
+    log_transfer_environment_.rdma_service_id = "100";
+    log_transfer_environment_.rdma_slots = "abc";
     auto conf = make_conf();
     EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception);
 }
 
 TEST_F(replication_config_loader_test, datastore_construction_succeeds_in_rdma_mode_with_slots) {
-    set_env("TSURUGI_LOG_TRANSFER_MODE", "replication-rdma");
-    set_env("TSURUGI_RDMA_HANDSHAKE_SOCKET", "/tmp/hs.sock");
-    set_env("TSURUGI_RDMA_SERVICE_ID", "100");
-    set_env("REPLICATION_RDMA_SLOTS", "4");
+    log_transfer_environment_.log_transfer_mode = "replication-rdma";
+    log_transfer_environment_.rdma_handshake_socket = "/tmp/hs.sock";
+    log_transfer_environment_.rdma_service_id = "100";
+    log_transfer_environment_.rdma_slots = "4";
     auto conf = make_conf();
     EXPECT_NO_THROW(limestone::api::datastore_test ds{conf});
 }
 
 // 一時的: リモートからのリカバリの起動処理を入れるまで、このモードでの起動は失敗する
 TEST_F(replication_config_loader_test, datastore_construction_fails_in_remote_recovery_mode) {
-    set_env("TSURUGI_LOG_TRANSFER_MODE", "remote-recovery-rdma");
-    set_env("TSURUGI_RDMA_HANDSHAKE_SOCKET", "/tmp/hs.sock");
-    set_env("TSURUGI_RDMA_SERVICE_ID", "100");
+    log_transfer_environment_.log_transfer_mode = "remote-recovery-rdma";
+    log_transfer_environment_.rdma_handshake_socket = "/tmp/hs.sock";
+    log_transfer_environment_.rdma_service_id = "100";
     auto conf = make_conf();
     EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception);
 }
@@ -231,19 +215,19 @@ TEST_F(replication_config_loader_test, datastore_construction_fails_in_remote_re
 #else // LIMESTONE_ENABLE_RDMA
 
 TEST_F(replication_config_loader_test, rdma_mode_is_rejected_without_rdma_build) {
-    set_env("TSURUGI_RDMA_HANDSHAKE_SOCKET", "/tmp/hs.sock");
-    set_env("TSURUGI_RDMA_SERVICE_ID", "100");
-    auto result = load_replication_config_from_environment(log_transfer_mode::replication_rdma);
+    log_transfer_environment_.rdma_handshake_socket = "/tmp/hs.sock";
+    log_transfer_environment_.rdma_service_id = "100";
+    auto result = load_replication_config_from_environment(log_transfer_environment_, log_transfer_mode::replication_rdma);
     EXPECT_FALSE(result.ok);
     EXPECT_NE(result.error_message.find("ENABLE_RDMA=OFF"), std::string::npos);
 }
 
 TEST_F(replication_config_loader_test, datastore_construction_fails_without_rdma_build) {
     for (char const* mode : {"replication-rdma", "remote-recovery-rdma"}) {
-        set_env("TSURUGI_LOG_TRANSFER_MODE", mode);
-        set_env("TSURUGI_RDMA_HANDSHAKE_SOCKET", "/tmp/hs.sock");
-        set_env("TSURUGI_RDMA_SERVICE_ID", "100");
-        set_env("REPLICATION_RDMA_SLOTS", "4");
+        log_transfer_environment_.log_transfer_mode = mode;
+        log_transfer_environment_.rdma_handshake_socket = "/tmp/hs.sock";
+        log_transfer_environment_.rdma_service_id = "100";
+        log_transfer_environment_.rdma_slots = "4";
         auto conf = make_conf();
         EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception) << "mode: " << mode;
     }

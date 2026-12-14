@@ -33,6 +33,7 @@
 #include <optional>
 #include <sstream>
 #include <thread>
+#include <vector>
 
 #include "gtest/gtest.h"
 #include "blob_file_resolver.h"
@@ -42,6 +43,7 @@
 #include "replication_test_helper.h"
 #include "test_root.h"
 #include <limestone/api/storage_id_type.h>
+#include "test_log_transfer_environment.h"
 
 namespace limestone::testing {
 
@@ -89,6 +91,9 @@ std::string read_file(boost::filesystem::path const& path) {
 
 class scenario_test : public ::testing::Test, public ::testing::WithParamInterface<scenario_param> {
 protected:
+    // datastore へ渡す、環境変数の値の写し (setenv の代わり)
+    limestone::testing::test_log_transfer_environment log_transfer_environment_{};
+
     void SetUp() override {
         pthread_setname_np(pthread_self(), "master_main");
 
@@ -98,16 +103,13 @@ protected:
         boost::filesystem::create_directories(replica_location);
 
         auto param = GetParam();
-        // Setting REPLICATION_RDMA_SLOTS in TCP mode is a startup error; unset it
-        // explicitly so a leak from an earlier suite does not become a spurious FATAL.
-        unsetenv("REPLICATION_RDMA_SLOTS");
         setenv("GLOG_logtostderr", "1", 1);
         setenv("GLOG_logbufsecs", "0", 1);
 
         // start replica server
         uint16_t port = get_free_port();
-        setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-tcp", 1);
-        setenv("TSURUGI_TCP_ENDPOINT", ("tcp://127.0.0.1:" + std::to_string(port)).c_str(), 1);
+        log_transfer_environment_.log_transfer_mode = "replication-tcp";
+        log_transfer_environment_.tcp_endpoint = "tcp://127.0.0.1:" + std::to_string(port);
         if (param.execute_as_process) {
             start_replica_as_process();
         } else {
@@ -117,18 +119,16 @@ protected:
     }
 
     void TearDown() override {
-        // cleanup environment variable
-        unsetenv("TSURUGI_TCP_ENDPOINT");
-        unsetenv("TSURUGI_LOG_TRANSFER_MODE");
-        unsetenv("REPLICATION_RDMA_SLOTS");
-        unsetenv("REPLICATION_ASYNC_SESSION_CLOSE");
-        unsetenv("GLOG_logtostderr");
-        unsetenv("GLOG_logbufsecs");
         // stop replica server
         stop_replica();
 
         // cleanup datastore
         ds.reset();
+
+        // cleanup environment variable. レプリカと master の裏のスレッドが止まってから行う (動いている最中に
+        // unsetenv を呼ぶと、ログの出力の中の getenv と競合する)
+        unsetenv("GLOG_logtostderr");
+        unsetenv("GLOG_logbufsecs");
 
         // cleanup test directories
         boost::filesystem::remove_all(base_location);
@@ -146,6 +146,23 @@ protected:
             FAIL() << "Failed to create stderr pipe";
         }
 
+        // 子プロセス (tgreplica) は、環境変数から設定を読む。fork の後に setenv は呼べないので、子プロセスへ渡す
+        // 環境変数と引数を、fork の前に組み立てる
+        std::vector<std::string> child_environment{};
+        for (char** entry = environ; *entry != nullptr; ++entry) {
+            child_environment.emplace_back(*entry);
+        }
+        child_environment.emplace_back("TSURUGI_LOG_TRANSFER_MODE=" + log_transfer_environment_.log_transfer_mode.value());
+        child_environment.emplace_back("TSURUGI_TCP_ENDPOINT=" + log_transfer_environment_.tcp_endpoint.value());
+        std::vector<char*> child_envp{};
+        for (std::string& entry : child_environment) {
+            child_envp.push_back(entry.data());
+        }
+        child_envp.push_back(nullptr);
+        std::string child_program{"../src/tgreplica"};
+        std::string child_log_dir{replica_location};
+        std::vector<char*> child_argv{child_program.data(), child_log_dir.data(), nullptr};
+
         process_pid_ = fork();
         ASSERT_NE(process_pid_, -1) << "Failed to fork replica process";
 
@@ -157,8 +174,8 @@ protected:
             ::close(out_pipe[1]);
             ::close(err_pipe[1]);
 
-            execl("../src/tgreplica", "../src/tgreplica", replica_location, static_cast<char*>(nullptr));
-            std::perror("execl");
+            execve(child_program.c_str(), child_argv.data(), child_envp.data());
+            std::perror("execve");
             _exit(127);
         }
 
@@ -226,7 +243,7 @@ protected:
 
     int start_replica_as_thread() {
         boost::filesystem::path log_dir_path(replica_location);
-        limestone::replication::replication_endpoint endpoint{};
+        limestone::replication::replication_endpoint endpoint{log_transfer_environment_.tcp_endpoint};
 
         server.initialize(log_dir_path);
         if (!server.start_listener(endpoint.get_sockaddr())) {
@@ -421,8 +438,8 @@ TEST_P(scenario_test, minimal_test) {
     stop_replica();
 
     // Start the master without a replica
-    unsetenv("TSURUGI_TCP_ENDPOINT");
-    unsetenv("TSURUGI_LOG_TRANSFER_MODE");
+    log_transfer_environment_.tcp_endpoint.reset();
+    log_transfer_environment_.log_transfer_mode.reset();
     gen_datastore(master_location);
 
     // Verify the snapshot
@@ -457,7 +474,7 @@ TEST_P(scenario_test, minimal_test) {
 // be read from current_epoch_id_; the replica rejects an END whose epoch differs from the
 // one the session was begun at.
 TEST_P(scenario_test, async_session_close_replicates_session_epoch) {
-    setenv("REPLICATION_ASYNC_SESSION_CLOSE", "1", 1);
+    log_transfer_environment_.async_session_close = "1";
     gen_datastore(master_location);
 
     ds->switch_epoch(1);

@@ -30,6 +30,7 @@
 #include <limestone/api/configuration.h>
 #include <limestone/api/datastore.h>
 #include <datastore_impl.h>
+#include "test_log_transfer_environment.h"
 #include <log_channel_impl.h>
 #include <limestone/replication/rdma_daemon_process.h>
 #include <rdma/handshake_client_base.h>
@@ -105,6 +106,9 @@ public:
  */
 class rdma_establish_session_test : public ::testing::Test {
 protected:
+    // datastore へ渡す、環境変数の値の写し (setenv の代わり)
+    limestone::testing::test_log_transfer_environment log_transfer_environment_{};
+
     void SetUp() override {
         std::error_code ec;
         auto const      tmp_root = std::filesystem::temp_directory_path(ec);
@@ -120,18 +124,13 @@ protected:
 
         // The datastore_impl constructor loads the replication configuration from the
         // environment, so these must be in place before each test constructs one.
-        ::setenv("TSURUGI_RDMA_HANDSHAKE_SOCKET", client_socket_path_.c_str(), 1);
-        ::setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-rdma", 1);
-        ::setenv("TSURUGI_RDMA_SERVICE_ID", "57", 1);
-        ::setenv("REPLICATION_RDMA_SLOTS", "4", 1);
-        ::unsetenv("TSURUGI_TCP_ENDPOINT");
+        log_transfer_environment_.rdma_handshake_socket = client_socket_path_;
+        log_transfer_environment_.log_transfer_mode = "replication-rdma";
+        log_transfer_environment_.rdma_service_id = "57";
+        log_transfer_environment_.rdma_slots = "4";
     }
 
     void TearDown() override {
-        ::unsetenv("TSURUGI_RDMA_HANDSHAKE_SOCKET");
-        ::unsetenv("TSURUGI_RDMA_SERVICE_ID");
-        ::unsetenv("TSURUGI_LOG_TRANSFER_MODE");
-        ::unsetenv("REPLICATION_RDMA_SLOTS");
         client_.reset();
         server_.reset();
         if (!temp_dir_.empty()) {

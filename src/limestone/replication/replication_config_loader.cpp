@@ -24,9 +24,7 @@ namespace limestone::replication {
 
 namespace {
 
-constexpr char const* handshake_socket_env_name = "TSURUGI_RDMA_HANDSHAKE_SOCKET";
 constexpr char const* service_id_env_name = "TSURUGI_RDMA_SERVICE_ID";
-constexpr char const* endpoint_env_name = "TSURUGI_TCP_ENDPOINT";
 
 replication_config_parse_result fail(std::string message) {
     return {false, std::move(message), replication_config{}};
@@ -87,26 +85,25 @@ std::optional<std::uint64_t> parse_service_id(std::string const& text) {
     return parsed;
 }
 
-replication_config_parse_result load_replication_config_from_environment(internal::log_transfer_mode mode) {
+replication_config_parse_result load_replication_config_from_environment(
+    internal::log_transfer_environment const& environment, internal::log_transfer_mode mode) {
     replication_config_input input{};
     input.mode = mode;
 
-    // モードが参照しない環境変数は、読まない (値が不正でも、失敗にしない)
+    // モードが参照しない値は、使わない (値が不正でも、失敗にしない)
     if (mode == internal::log_transfer_mode::replication_rdma) {
-        if (char const* socket_env = std::getenv(handshake_socket_env_name); socket_env != nullptr) {
-            input.handshake_socket = std::string{socket_env};
-        }
-        if (char const* service_id_env = std::getenv(service_id_env_name); service_id_env != nullptr) {
-            auto parsed = parse_service_id(service_id_env);
+        input.handshake_socket = environment.rdma_handshake_socket;
+        if (environment.rdma_service_id.has_value()) {
+            auto parsed = parse_service_id(*environment.rdma_service_id);
             if (!parsed.has_value()) {
                 return fail(std::string(service_id_env_name)
-                    + " is not a valid unsigned 64-bit decimal integer: " + service_id_env);
+                    + " is not a valid unsigned 64-bit decimal integer: " + *environment.rdma_service_id);
             }
             input.service_id = parsed;
         }
     }
     if (mode == internal::log_transfer_mode::replication_tcp) {
-        input.endpoint_defined = std::getenv(endpoint_env_name) != nullptr;
+        input.endpoint_defined = environment.tcp_endpoint.has_value();
     }
 
     return make_replication_config(input);

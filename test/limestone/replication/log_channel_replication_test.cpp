@@ -22,6 +22,7 @@
 #include <optional>
 
 #include "datastore_impl.h"
+#include "test_log_transfer_environment.h"
 #include "internal.h"
 #include "limestone/api/epoch_id_type.h"
 #include "log_entry/log_entry.h"
@@ -68,6 +69,9 @@ protected:
 // on RDMA-enabled builds.
 class log_channel_replication_test : public ::testing::Test {
 protected:
+    // datastore へ渡す、環境変数の値の写し (setenv の代わり)
+    limestone::testing::test_log_transfer_environment log_transfer_environment_{};
+
     std::unique_ptr<api::datastore_test> datastore_;
 
     log_channel* log_channel_{};
@@ -87,22 +91,13 @@ protected:
             std::cerr << "Cannot create directory" << std::endl;
         }
 
-        // If another suite in this binary leaves this env set, the datastore
-        // constructor rejects the TCP-mode-with-slots combination at startup,
-        // so always unset it as a guard.
-        unsetenv("REPLICATION_RDMA_SLOTS");
-
         uint16_t port = get_free_port();
         start_replica_server(port);
-        setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-tcp", 1);
-        setenv("TSURUGI_TCP_ENDPOINT", ("tcp://127.0.0.1:" + std::to_string(port)).c_str(), 1);
+        log_transfer_environment_.log_transfer_mode = "replication-tcp";
+        log_transfer_environment_.tcp_endpoint = "tcp://127.0.0.1:" + std::to_string(port);
     }
 
     void TearDown() override {
-        unsetenv("TSURUGI_TCP_ENDPOINT");
-        unsetenv("TSURUGI_LOG_TRANSFER_MODE");
-        unsetenv("REPLICATION_RDMA_SLOTS");
-        unsetenv("REPLICATION_ASYNC_SESSION_CLOSE");
         stop_replica_server();
         std::string cmd = "rm -rf " + std::string(base);
         ;
@@ -253,8 +248,8 @@ public:
 };
 
 TEST_F(log_channel_replication_test, replica_connector_setter_getter) {
-    unsetenv("TSURUGI_TCP_ENDPOINT");
-    unsetenv("TSURUGI_LOG_TRANSFER_MODE");
+    log_transfer_environment_.tcp_endpoint.reset();
+    log_transfer_environment_.log_transfer_mode.reset();
     gen_datastore();
     limestone::api::log_channel& channel = datastore_->create_channel();
 
@@ -267,8 +262,8 @@ TEST_F(log_channel_replication_test, replica_connector_setter_getter) {
 }
 
 TEST_F(log_channel_replication_test, replica_connector_disable) {
-    unsetenv("TSURUGI_TCP_ENDPOINT");
-    unsetenv("TSURUGI_LOG_TRANSFER_MODE");
+    log_transfer_environment_.tcp_endpoint.reset();
+    log_transfer_environment_.log_transfer_mode.reset();
     gen_datastore();
     limestone::api::log_channel& channel = datastore_->create_channel();
 
@@ -499,7 +494,7 @@ TEST_F(log_channel_replication_test, rdma_end_session_makes_epoch_durable_after_
 
 // with REPLICATION_ASYNC_SESSION_CLOSE too, the epoch becomes durable after the flush to the replica
 TEST_F(log_channel_replication_test, rdma_end_session_makes_epoch_durable_after_flush_async_session_close) {
-    setenv("REPLICATION_ASYNC_SESSION_CLOSE", "1", 1);
+    log_transfer_environment_.async_session_close = "1";
     auto connector = begin_session_and_get_connector();
     auto rdma_stream = std::make_unique<fake_rdma_send_stream>();
     auto* ptr = rdma_stream.get();

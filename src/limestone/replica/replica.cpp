@@ -22,6 +22,7 @@
 #include <limestone/api/configuration.h>
 #include <limestone/api/limestone_exception.h>
 #include <replication/replication_config_loader.h>
+#include "log_transfer_environment.h"
 #include "log_transfer_mode.h"
 #include "compaction_config_loader.h"
 #include "replication/sort_config_loader.h"
@@ -92,8 +93,10 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    limestone::internal::log_transfer_environment const environment =
+        limestone::internal::read_log_transfer_environment();
     limestone::internal::log_transfer_mode_parse_result const mode_result =
-        limestone::internal::load_log_transfer_mode_from_environment();
+        limestone::internal::parse_log_transfer_mode(environment.log_transfer_mode);
     if (!mode_result.ok) {
         std::cerr << "Error: invalid log transfer mode: " << mode_result.error_message << std::endl;
         show_usage(program_name);
@@ -112,7 +115,8 @@ int main(int argc, char* argv[]) {
         show_usage(program_name);
         return 1;
     }
-    auto const config_result = limestone::replication::load_replication_config_from_environment(mode_result.mode);
+    auto const config_result = limestone::replication::load_replication_config_from_environment(
+        environment, mode_result.mode);
     if (!config_result.ok) {
         std::cerr << "Error: invalid replication configuration: " << config_result.error_message
                   << std::endl;
@@ -165,7 +169,7 @@ int main(int argc, char* argv[]) {
             std::this_thread::sleep_for(std::chrono::seconds(60));
         }
     }
-    limestone::replication::replication_endpoint endpoint{};
+    limestone::replication::replication_endpoint endpoint{environment.tcp_endpoint};
     if (!endpoint.is_valid()) {
         std::cerr << "Error: Invalid endpoint specified in TSURUGI_TCP_ENDPOINT." << std::endl;
         show_usage(program_name);

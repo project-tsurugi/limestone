@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-#include <cstdlib>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -25,22 +24,12 @@
 
 namespace limestone::testing {
 
-using limestone::internal::load_log_transfer_mode_from_environment;
 using limestone::internal::log_transfer_mode;
 using limestone::internal::log_transfer_mode_parse_result;
 using limestone::internal::parse_log_transfer_mode;
 using limestone::internal::to_string_view;
 
-class log_transfer_mode_test : public ::testing::Test {
-protected:
-    void SetUp() override {
-        unsetenv("TSURUGI_LOG_TRANSFER_MODE");
-    }
-
-    void TearDown() override {
-        unsetenv("TSURUGI_LOG_TRANSFER_MODE");
-    }
-};
+class log_transfer_mode_test : public ::testing::Test {};
 
 TEST_F(log_transfer_mode_test, no_value_means_none) {
     log_transfer_mode_parse_result result = parse_log_transfer_mode(std::nullopt);
@@ -56,6 +45,7 @@ TEST_F(log_transfer_mode_test, replication_tcp_is_accepted) {
 }
 
 TEST_F(log_transfer_mode_test, unknown_values_are_rejected) {
+    // 空文字列は、環境変数が空の値で設定されている場合にあたる。
     // remote-recovery-tcp は、まだ定めていない値なので、設定の誤りとして扱う。
     // "none" は、表示のための文字列で、指定できる値ではない
     for (char const* text : {"", " ", "none", "tcp", "rdma", "replication", "Replication-TCP", "replication-tcp ",
@@ -91,25 +81,6 @@ TEST_F(log_transfer_mode_test, rdma_modes_are_rejected_without_rdma_build) {
 }
 
 #endif // LIMESTONE_ENABLE_RDMA
-
-TEST_F(log_transfer_mode_test, environment_unset_means_none) {
-    log_transfer_mode_parse_result result = load_log_transfer_mode_from_environment();
-    EXPECT_TRUE(result.ok);
-    EXPECT_EQ(result.mode, log_transfer_mode::none);
-}
-
-TEST_F(log_transfer_mode_test, environment_value_is_read) {
-    setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-tcp", 1);
-    log_transfer_mode_parse_result result = load_log_transfer_mode_from_environment();
-    EXPECT_TRUE(result.ok);
-    EXPECT_EQ(result.mode, log_transfer_mode::replication_tcp);
-}
-
-TEST_F(log_transfer_mode_test, empty_environment_value_is_rejected) {
-    setenv("TSURUGI_LOG_TRANSFER_MODE", "", 1);
-    log_transfer_mode_parse_result result = load_log_transfer_mode_from_environment();
-    EXPECT_FALSE(result.ok);
-}
 
 TEST_F(log_transfer_mode_test, string_representation) {
     EXPECT_EQ(to_string_view(log_transfer_mode::none), "none");

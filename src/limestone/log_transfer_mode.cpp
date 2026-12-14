@@ -15,8 +15,6 @@
  */
 #include "log_transfer_mode.h"
 
-#include <cstdlib>
-
 namespace limestone::internal {
 
 namespace {
@@ -61,14 +59,6 @@ log_transfer_mode_parse_result parse_log_transfer_mode(std::optional<std::string
     }
     return {false, std::string(log_transfer_mode_env_name) + " is not a valid mode: " + *text,
         log_transfer_mode::none};
-}
-
-log_transfer_mode_parse_result load_log_transfer_mode_from_environment() {
-    char const* env = std::getenv(log_transfer_mode_env_name);
-    if (env == nullptr) {
-        return parse_log_transfer_mode(std::nullopt);
-    }
-    return parse_log_transfer_mode(std::string{env});
 }
 
 } // namespace limestone::internal

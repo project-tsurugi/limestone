@@ -26,6 +26,7 @@
 #include <vector>
 
 #include <datastore_impl.h>
+#include "test_log_transfer_environment.h"
 #include <log_channel_impl.h>
 #include <rdma/handshake_client_base.h>
 #include <rdma/rdma_factory.h>
@@ -231,23 +232,18 @@ public:
  */
 class rdma_establish_session_mock_test : public ::testing::Test {
 protected:
+    // datastore へ渡す、環境変数の値の写し (setenv の代わり)
+    limestone::testing::test_log_transfer_environment log_transfer_environment_{};
+
     static constexpr char const* handshake_socket_path = "mock-handshake.sock";
 
     void SetUp() override {
         // The datastore_impl constructor loads the replication configuration from the
         // environment. The socket path is never opened; the connector is mocked.
-        ::setenv("TSURUGI_RDMA_HANDSHAKE_SOCKET", handshake_socket_path, 1);
-        ::setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-rdma", 1);
-        ::setenv("TSURUGI_RDMA_SERVICE_ID", "57", 1);
-        ::setenv("REPLICATION_RDMA_SLOTS", "4", 1);
-        ::unsetenv("TSURUGI_TCP_ENDPOINT");
-    }
-
-    void TearDown() override {
-        ::unsetenv("TSURUGI_RDMA_HANDSHAKE_SOCKET");
-        ::unsetenv("TSURUGI_RDMA_SERVICE_ID");
-        ::unsetenv("TSURUGI_LOG_TRANSFER_MODE");
-        ::unsetenv("REPLICATION_RDMA_SLOTS");
+        log_transfer_environment_.rdma_handshake_socket = handshake_socket_path;
+        log_transfer_environment_.log_transfer_mode = "replication-rdma";
+        log_transfer_environment_.rdma_service_id = "57";
+        log_transfer_environment_.rdma_slots = "4";
     }
 
     // Installs a factory that records its arguments into script_ and hands out a
@@ -328,9 +324,9 @@ protected:
 };
 
 TEST_F(rdma_establish_session_mock_test, establish_fails_when_replication_mode_is_not_rdma) {
-    ::unsetenv("TSURUGI_RDMA_HANDSHAKE_SOCKET");
-    ::unsetenv("TSURUGI_RDMA_SERVICE_ID");
-    ::unsetenv("TSURUGI_LOG_TRANSFER_MODE");
+    log_transfer_environment_.rdma_handshake_socket.reset();
+    log_transfer_environment_.rdma_service_id.reset();
+    log_transfer_environment_.log_transfer_mode.reset();
     datastore_impl impl{};
     register_one_channel(impl);
     install_all(impl);
@@ -343,9 +339,9 @@ TEST_F(rdma_establish_session_mock_test, establish_fails_when_replication_mode_i
 }
 
 TEST_F(rdma_establish_session_mock_test, establish_fails_when_slot_count_is_not_configured) {
-    // The RDMA mode is decided by the handshake settings alone, so dropping only the
+    // The RDMA mode is decided by the log transfer mode alone, so dropping only the
     // slot count reaches the defensive guard behind the mode check.
-    ::unsetenv("REPLICATION_RDMA_SLOTS");
+    log_transfer_environment_.rdma_slots.reset();
     datastore_impl impl{};
     register_one_channel(impl);
     install_all(impl);

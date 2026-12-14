@@ -19,6 +19,7 @@
 #include <optional>
 #include <string>
 
+#include <log_transfer_environment.h>
 #include <log_transfer_mode.h>
 #include <replication/replication_config.h>
 
@@ -71,16 +72,17 @@ struct replication_config_parse_result {
 [[nodiscard]] std::optional<std::uint64_t> parse_service_id(std::string const& text);
 
 /**
- * @brief Builds a replication_config from the environment variables.
+ * @brief Builds a replication_config from the values of the environment variables.
  *
- * モードが参照する環境変数だけを読み (replication_rdma では TSURUGI_RDMA_HANDSHAKE_SOCKET と
+ * モードが参照する値だけを使い (replication_rdma では TSURUGI_RDMA_HANDSHAKE_SOCKET と
  * TSURUGI_RDMA_SERVICE_ID、replication_tcp では TSURUGI_TCP_ENDPOINT)、検査を
  * make_replication_config() に任せる。
  *
+ * @param environment 環境変数の値の写し
  * @param mode モードの指定
  * @return Result carrying the built configuration or the failure reason.
  */
 [[nodiscard]] replication_config_parse_result load_replication_config_from_environment(
-    internal::log_transfer_mode mode);
+    internal::log_transfer_environment const& environment, internal::log_transfer_mode mode);
 
 } // namespace limestone::replication

@@ -30,6 +30,7 @@
 #include "blob_file_garbage_collector.h"
 #include "blob_file_resolver.h"
 #include "datastore_impl.h"
+#include "test_log_transfer_environment.h"
 #include "log_channel_impl.h"
 #include "log_entry/log_entry.h"
 #include "limestone/logging.h"
@@ -48,16 +49,15 @@ constexpr const char* replica = "/tmp/datastore_replication_test/replica";
 
 class datastore_replication_test : public ::testing::Test {
 protected:
+    // datastore へ渡す、環境変数の値の写し (setenv の代わり)
+    limestone::testing::test_log_transfer_environment log_transfer_environment_{};
+
     std::unique_ptr<api::datastore_test> datastore_;
 
     log_channel* lc0_{};
     log_channel* lc1_{};
 
     void SetUp() override {
-        // Setting REPLICATION_RDMA_SLOTS in TCP mode is a startup error; unset it
-        // explicitly so a leak from an earlier suite does not become a spurious FATAL.
-        unsetenv("REPLICATION_RDMA_SLOTS");
-
         // Delete and recreate the test directory
         std::string cmd = "rm -rf " + std::string(base);
         if (std::system(cmd.c_str()) != 0) {
@@ -74,14 +74,11 @@ protected:
 
         uint16_t port = get_free_port();
         start_replica_server(port); 
-        setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-tcp", 1);
-        setenv("TSURUGI_TCP_ENDPOINT", ("tcp://127.0.0.1:" + std::to_string(port)).c_str(), 1);
+        log_transfer_environment_.log_transfer_mode = "replication-tcp";
+        log_transfer_environment_.tcp_endpoint = "tcp://127.0.0.1:" + std::to_string(port);
     }
 
     void TearDown() override {
-        unsetenv("REPLICATION_RDMA_SLOTS");
-        unsetenv("TSURUGI_TCP_ENDPOINT");
-        unsetenv("TSURUGI_LOG_TRANSFER_MODE");
         stop_replica_server(); 
         std::string cmd = "rm -rf " + std::string(base);;
         if (std::system(cmd.c_str()) != 0) {
@@ -138,8 +135,8 @@ TEST_F(datastore_replication_test, open_control_channel_success) {
 
 TEST_F(datastore_replication_test, open_control_channel_failure_invalid_endpoint) {
     // Set an invalid endpoint
-    setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-tcp", 1);
-    setenv("TSURUGI_TCP_ENDPOINT", "invalid://endpoint", 1);
+    log_transfer_environment_.log_transfer_mode = "replication-tcp";
+    log_transfer_environment_.tcp_endpoint = "invalid://endpoint";
     
     datastore_impl datastore;
     EXPECT_FALSE(datastore.open_control_channel());
@@ -152,8 +149,8 @@ TEST_F(datastore_replication_test, open_control_channel_failure_invalid_endpoint
 
 TEST_F(datastore_replication_test, open_control_channel_with_no_endpoint) {
     // Ensure no endpoint is set
-    unsetenv("TSURUGI_TCP_ENDPOINT");
-    unsetenv("TSURUGI_LOG_TRANSFER_MODE");
+    log_transfer_environment_.tcp_endpoint.reset();
+    log_transfer_environment_.log_transfer_mode.reset();
 
     datastore_impl datastore;
     EXPECT_FALSE(datastore.open_control_channel());
@@ -178,8 +175,8 @@ TEST_F(datastore_replication_test, open_control_channel_via_datastore_ready) {
 
 
 TEST_F(datastore_replication_test, not_open_control_channel_via_datastore_ready) {
-    unsetenv("TSURUGI_TCP_ENDPOINT");
-    unsetenv("TSURUGI_LOG_TRANSFER_MODE");
+    log_transfer_environment_.tcp_endpoint.reset();
+    log_transfer_environment_.log_transfer_mode.reset();
 
     gen_datastore();
     EXPECT_EQ(datastore_->get_impl()->get_control_channel(), nullptr);
@@ -193,8 +190,8 @@ TEST_F(datastore_replication_test, not_open_control_channel_via_datastore_ready)
 
 TEST_F(datastore_replication_test, fail_open_control_channel_via_datastore_ready) {
     // Set an invalid endpoint
-    setenv("TSURUGI_LOG_TRANSFER_MODE", "replication-tcp", 1);
-    setenv("TSURUGI_TCP_ENDPOINT", "invalid://endpoint", 1);
+    log_transfer_environment_.log_transfer_mode = "replication-tcp";
+    log_transfer_environment_.tcp_endpoint = "invalid://endpoint";
 
     gen_datastore();
     EXPECT_EQ(datastore_->get_impl()->get_control_channel(), nullptr);

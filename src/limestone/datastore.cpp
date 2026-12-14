@@ -158,7 +158,7 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
         // invalid value ("0", "abc", ...) is just as much a misconfiguration and
         // must not silently start as pure TCP.
         if (repl_result.config.mode() == replication::replication_mode::tcp
-            && std::getenv("REPLICATION_RDMA_SLOTS") != nullptr) {
+            && impl_->log_transfer_environment().rdma_slots.has_value()) {
             std::string err_msg =
                 "REPLICATION_RDMA_SLOTS must not be set in TCP replication mode; "
                 "the hybrid configuration (TCP control channel with RDMA data channels) is not supported";
