@@ -71,8 +71,8 @@ datastore_impl::datastore_impl()
                  << (async_group_commit_enabled_ ? "enabled" : "disabled");
     initialize_rdma_slots();
 
-    // レプリカの有無の印 (replica_exists_) は、ここでは「ない」のままにする。どのモードでも、レプリカとの接続の
-    // 確立に成功した時点で「ある」にする
+    // The mark of the existence of the replica (replica_exists_) stays false here. In every mode it is set to true
+    // when the connection with the replica is established
     LOG_LP(INFO) << "TCP replication endpoint " << (has_tcp_replication_endpoint() ? "enabled" : "disabled")
                     << "; endpoint valid: " << replication_endpoint_.is_valid();
     LOG_LP(INFO) << "Log transfer mode: " << log_transfer_mode_result_.mode;
@@ -714,7 +714,7 @@ std::optional<std::int32_t> datastore_impl::rdma_slot_count() const noexcept {
 }
 
 void datastore_impl::initialize_rdma_slots() {
-    // 送信バッファの大きさは、rdma モードのレプリケーションでだけ参照する
+    // The size of the send buffer is referred to only in RDMA replication mode
     if (replication_config_result_.config.mode() != replication_mode::rdma) {
         return;
     }

@@ -26,8 +26,8 @@ namespace limestone::testing {
 using limestone::internal::log_transfer_environment;
 using limestone::internal::read_log_transfer_environment;
 
-// 環境変数を実際に設定して、読み込みを確かめる。
-// このテストは、datastore を作らない。裏のスレッドがいないので、setenv を呼んでも getenv と競合しない
+// Sets the environment variables for real and checks the reading.
+// This test does not create a datastore. There is no background thread, so calling setenv does not race with getenv
 class log_transfer_environment_test : public ::testing::Test {
 protected:
     static constexpr std::array<char const*, 7> names{
@@ -66,7 +66,7 @@ TEST_F(log_transfer_environment_test, unset_variables_are_nullopt) {
     EXPECT_FALSE(environment.async_group_commit.has_value());
 }
 
-// それぞれの環境変数が、対応するメンバに入る (取り違えがない)
+// Each environment variable is read into its own member (none is mixed up)
 TEST_F(log_transfer_environment_test, each_variable_is_read_into_its_member) {
     setenv("TSURUGI_LOG_TRANSFER_MODE", "mode", 1);
     setenv("TSURUGI_RDMA_HANDSHAKE_SOCKET", "socket", 1);
@@ -86,7 +86,7 @@ TEST_F(log_transfer_environment_test, each_variable_is_read_into_its_member) {
     EXPECT_EQ(environment.async_group_commit, "group_commit");
 }
 
-// 空の値で設定されている環境変数は、未設定と区別して、空文字列になる
+// A variable set to an empty value is the empty string, distinguished from a variable that is not set
 TEST_F(log_transfer_environment_test, empty_value_is_distinguished_from_unset) {
     setenv("TSURUGI_LOG_TRANSFER_MODE", "", 1);
     setenv("REPLICATION_ASYNC_SESSION_CLOSE", "", 1);

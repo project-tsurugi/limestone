@@ -23,51 +23,51 @@
 namespace limestone::internal {
 
 /**
- * @brief 他のサーバと永続化データをやり取りする動作のモード。
+ * @brief The mode of the behavior of exchanging the persistent data with other servers.
  */
 enum class log_transfer_mode {
-    none,                 ///< 通常の起動。レプリケーションもリモートからのリカバリも行わない。
-    replication_tcp,      ///< tcp モードのレプリケーション。
-    replication_rdma,     ///< rdma モードのレプリケーション。
-    remote_recovery_rdma, ///< rdma モードのリモートからのリカバリ。
+    none,                 ///< Normal startup. Neither the replication nor the remote recovery is done.
+    replication_tcp,      ///< Replication over TCP.
+    replication_rdma,     ///< Replication over RDMA.
+    remote_recovery_rdma, ///< Remote recovery over RDMA.
 };
 
 /**
- * @brief log_transfer_mode の値の文字列表現を返す。
- * @param mode 変換する値
- * @return 環境変数に指定する文字列。none は "none"
+ * @brief Returns the string representation of a log_transfer_mode value.
+ * @param mode Value to convert.
+ * @return The string given to the environment variable; "none" for none.
  */
 [[nodiscard]] std::string_view to_string_view(log_transfer_mode mode) noexcept;
 
 /**
- * @brief log_transfer_mode の文字列表現をストリームへ書く。
- * @param os 出力ストリーム
- * @param mode 書く値
- * @return 出力ストリーム
+ * @brief Writes the string representation of a log_transfer_mode to the stream.
+ * @param os Output stream.
+ * @param mode Value to write.
+ * @return The output stream.
  */
 std::ostream& operator<<(std::ostream& os, log_transfer_mode mode);
 
 /**
- * @brief モードの指定を読んだ結果。
+ * @brief Result of reading the given mode.
  */
 struct log_transfer_mode_parse_result {
-    bool ok{false};                                ///< 検査の結果。
-    std::string error_message{};                   ///< 失敗の理由。ok のときは空。
-    log_transfer_mode mode{log_transfer_mode::none}; ///< 読んだモード。ok でないときは none。
+    bool ok{false};                                ///< Outcome of the validation.
+    std::string error_message{};                   ///< Reason of the failure; empty when ok.
+    log_transfer_mode mode{log_transfer_mode::none}; ///< The mode read; none when not ok.
 };
 
 /**
- * @brief モードの指定の文字列を検査して、log_transfer_mode にする。
+ * @brief Validates the string of the given mode and converts it into a log_transfer_mode.
  *
- * - 指定なし (std::nullopt): none。
+ * - Not given (std::nullopt): none.
  * - "replication-tcp": replication_tcp。
- * - "replication-rdma"、"remote-recovery-rdma": RDMA を有効にしたビルドでだけ受け付ける。
- * - それ以外 (空文字列を含む): 失敗。
+ * - "replication-rdma", "remote-recovery-rdma": accepted only on a build with RDMA support.
+ * - Others (including the empty string): failure.
  *
- * 実行ファイルごとの、受け付けるモードの検査は行わない。
+ * It does not check which modes each executable accepts.
  *
- * @param text モードの指定。指定がなければ std::nullopt
- * @return 読んだモード、または失敗の理由
+ * @param text The given mode; std::nullopt when it is not given.
+ * @return The mode read, or the reason of the failure.
  */
 [[nodiscard]] log_transfer_mode_parse_result parse_log_transfer_mode(std::optional<std::string> const& text);
 

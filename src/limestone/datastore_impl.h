@@ -129,9 +129,11 @@ public:
     ///        restores the default (real_file_operations)
     static void set_file_operations_for_test(limestone::internal::file_operations* ops) noexcept;
 
-    /// @brief 以後に作る datastore が使う、環境変数の値の写しを差し替える (テスト専用)
-    /// @param environment 使う写し。datastore は、構築のときに内容を写し取る。構築のたびに読むので、差し替えを
-    ///        外すまで有効であること。nullptr で、既定 (環境変数を読む) に戻す
+    /// @brief replaces the copy of the values of the environment variables used by the datastores created after
+    ///        this call (test-only)
+    /// @param environment the copy to use. A datastore copies its content at its construction. It is read at each
+    ///        construction, so it must be valid until the replacement is removed. nullptr restores the default
+    ///        (reading the environment variables)
     static void set_log_transfer_environment_for_test(
         limestone::internal::log_transfer_environment const* environment) noexcept;
 
@@ -235,17 +237,19 @@ public:
     void end_compaction() noexcept;
 
     // Returns true if a replica exists.
-    // どのモードでも、レプリカとの接続の確立に成功した時点で true になる。構築の時点では false である
+    // In every mode it becomes true when the connection with the replica is established. It is false at the
+    // construction
     [[nodiscard]] bool has_replica() const noexcept;
 
-    // tcp モードのレプリケーションで、エンドポイントが有効なら true を返す。
-    // 接続を作る設定かどうかを表す。レプリカとつながっているかどうか (has_replica()) とは別である
+    // Returns true in TCP replication mode with a valid endpoint.
+    // It tells whether the settings are to create the connection. It differs from whether the replica is connected
+    // (has_replica())
     [[nodiscard]] bool has_tcp_replication_endpoint() const noexcept;
 
     // Disables the replica.
     void disable_replica() noexcept;
 
-    // レプリカとの接続を確立せずに、レプリカが「ある」状態にする (テスト専用)
+    // Makes the replica exist without establishing the connection with it (test-only)
     void set_replica_exists_for_test() noexcept;
 
     // Method to open the control channel
@@ -272,8 +276,8 @@ public:
     [[nodiscard]] bool is_replication_configured() const noexcept;
 
     /**
-     * @brief モードの環境変数 (TSURUGI_LOG_TRANSFER_MODE) を読んだ結果を返す。
-     * @return 読んだモード、または失敗の理由
+     * @brief Returns the result of reading the environment variable of the mode (TSURUGI_LOG_TRANSFER_MODE).
+     * @return The mode read, or the reason of the failure.
      */
     [[nodiscard]] internal::log_transfer_mode_parse_result const&
     get_log_transfer_mode_result() const noexcept;
@@ -334,20 +338,22 @@ public:
     [[nodiscard]] bool is_async_group_commit_enabled() const noexcept;
 
     /**
-     * @brief rdma モードのレプリケーションで、送信バッファの大きさの指定が有効かどうかを返す。
-     * @return 有効なら true。rdma モードのレプリケーションでなければ false
+     * @brief Returns whether the mode is RDMA replication and the given size of the send buffer is valid.
+     * @return true if it is valid; false if the mode is not RDMA replication.
      */
     [[nodiscard]] bool is_rdma_enabled() const noexcept;
 
     /**
-     * @brief RDMA のレプリケーションの送信バッファの大きさを、スロット数で返す。
-     * @return is_rdma_enabled() が true ならスロット数。そうでなければ std::nullopt
+     * @brief Returns the size of the send buffer of RDMA replication in the number of slots.
+     * @return The number of slots if is_rdma_enabled() is true; std::nullopt otherwise.
      */
     [[nodiscard]] std::optional<std::int32_t> rdma_slot_count() const noexcept;
 
     /**
-     * @brief 送信バッファの大きさの指定 (TSURUGI_RDMA_REPLICATION_BUFFER_SIZE_MB) を読んだ結果を返す。
-     * @return 読んだ結果。rdma モードのレプリケーションでなければ、読んでいないので、ok は false で、理由は空
+     * @brief Returns the result of reading the given size of the send buffer
+     *        (TSURUGI_RDMA_REPLICATION_BUFFER_SIZE_MB).
+     * @return The result. If the mode is not RDMA replication the size is not read, so ok is false and the reason
+     *         is empty.
      */
     [[nodiscard]] const replication::rdma_replication_buffer_size_parse_result&
     get_rdma_replication_buffer_size_result() const noexcept;
@@ -746,8 +752,9 @@ private:
     // Guards log_channels_ and log_channel_id_ during registration.
     std::mutex mtx_channel_{};
 
-    // 環境変数の値の写し。テストが差し替えていれば、その内容を使う。環境変数を読むのは、ここだけである。
-    // 以下のメンバの初期化に使うので、それらより前に宣言する
+    // The copy of the values of the environment variables. If a test has replaced it, its content is used. This is
+    // the only place that reads the environment variables.
+    // It is declared before the members below because it initializes them
     // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
     static inline limestone::internal::log_transfer_environment const* log_transfer_environment_for_test_ = nullptr;
     limestone::internal::log_transfer_environment log_transfer_environment_{
@@ -758,7 +765,7 @@ private:
     // Replication endpoint to retrieve connection info
     replication::replication_endpoint replication_endpoint_{log_transfer_environment_.tcp_endpoint};
 
-    // モードの指定。replication_config_result_ より前に宣言する (初期化に使うため)
+    // The given mode. It is declared before replication_config_result_ because it initializes it
     internal::log_transfer_mode_parse_result log_transfer_mode_result_{
         internal::parse_log_transfer_mode(log_transfer_environment_.log_transfer_mode)};
 
@@ -792,11 +799,11 @@ private:
     void generate_hmac_secret_key();
 
     /**
-     * @brief rdma モードのレプリケーションのときに、送信バッファの大きさの指定を読んで、スロット数を決める。
+     * @brief In RDMA replication mode, reads the given size of the send buffer and decides the number of slots.
      */
     void initialize_rdma_slots();
 
-    // 送信バッファの大きさの指定を読んだ結果。rdma モードのレプリケーションのときだけ読む
+    // The result of reading the given size of the send buffer. It is read only in RDMA replication mode
     replication::rdma_replication_buffer_size_parse_result rdma_replication_buffer_size_result_{};
 
     // RDMA sender owned by master for RDMA replication path.

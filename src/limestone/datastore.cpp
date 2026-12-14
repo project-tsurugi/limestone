@@ -132,7 +132,7 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
             LOG_LP(ERROR) << err_msg;
             throw limestone_exception(exception_type::initialization_failure, err_msg);
         }
-        // 一時的: リモートからのリカバリの起動処理を入れるまで、このモードでの起動は失敗にする
+        // Temporary: the startup in this mode fails until the startup of the remote recovery is implemented
         if (mode_result.mode == internal::log_transfer_mode::remote_recovery_rdma) {
             std::string err_msg = "the log transfer mode remote-recovery-rdma is not supported yet";
             LOG_LP(ERROR) << err_msg;
@@ -764,9 +764,9 @@ log_channel& datastore::create_channel() {
         return std::unique_ptr<log_channel>(new log_channel(location_, assigned_id, *this));
     });
 
-    // tcp モードのレプリケーションでは、ログチャネルごとに、レプリカへの TCP の接続を作る。ここは ready() より
-    // 前なので、レプリカとの接続はまだ確立していない。接続を作るかどうかは、設定 (tcp モードで、エンドポイントが
-    // 有効) で決める。
+    // In TCP replication mode a TCP connection to the replica is created for each log channel. This runs before
+    // ready(), so the connection with the replica is not established yet. Whether to create the connection is
+    // decided by the settings (TCP replication mode with a valid endpoint).
     // In RDMA mode the per-channel TCP socket is unnecessary: log_channel
     // registration on the replica side is done by the TCP-less establishment
     // (establish_rdma_session), and replication data and ACKs both flow over

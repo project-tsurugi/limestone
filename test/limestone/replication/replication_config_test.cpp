@@ -83,7 +83,7 @@ TEST_F(replication_config_test, empty_input_disables_replication) {
     EXPECT_EQ(result.config.mode(), replication_mode::none);
 }
 
-// モードが none のときは、接続の設定があっても参照しない
+// When the mode is none, the connection settings are not referred to even if they are given
 TEST_F(replication_config_test, mode_none_ignores_connection_settings) {
     replication_config_input input{};
     input.handshake_socket = "/tmp/hs.sock";
@@ -94,7 +94,7 @@ TEST_F(replication_config_test, mode_none_ignores_connection_settings) {
     EXPECT_EQ(result.config.mode(), replication_mode::none);
 }
 
-// リモートからのリカバリは、レプリケーションではない。接続の設定は、ここでは参照しない
+// The remote recovery is not a replication. The connection settings are not referred to here
 TEST_F(replication_config_test, mode_remote_recovery_disables_replication) {
     replication_config_input input{};
     input.mode = log_transfer_mode::remote_recovery_rdma;
@@ -126,7 +126,7 @@ TEST_F(replication_config_test, tcp_mode_requires_endpoint) {
     EXPECT_EQ(result.config.mode(), replication_mode::none);
 }
 
-// tcp モードでは、RDMA の接続の設定を参照しない (値が不正でも、失敗にしない)
+// In tcp mode the RDMA connection settings are not referred to (an invalid value does not cause a failure)
 TEST_F(replication_config_test, tcp_mode_ignores_rdma_settings) {
     replication_config_input input{};
     input.mode = log_transfer_mode::replication_tcp;
@@ -155,7 +155,7 @@ TEST_F(replication_config_test, mode_replication_rdma_selects_rdma_mode) {
     EXPECT_EQ(result.config.service_id(), 100U);
 }
 
-// rdma モードでは、TCP の接続の設定を参照しない
+// In rdma mode the TCP connection settings are not referred to
 TEST_F(replication_config_test, rdma_mode_ignores_endpoint) {
     replication_config_input input{};
     input.mode = log_transfer_mode::replication_rdma;
@@ -238,7 +238,7 @@ TEST_F(replication_config_test, rdma_mode_is_rejected_without_rdma_build) {
 
 // --- parse_rdma_replication_buffer_size_mb ---
 
-// 指定がなければ、既定値の 1 MiB (256 スロット) になる
+// When the size is not given, it is the default of 1 MiB (256 slots)
 TEST_F(replication_config_test, buffer_size_default_is_1_mib) {
     auto result = parse_rdma_replication_buffer_size_mb(std::nullopt);
     EXPECT_TRUE(result.ok);
@@ -246,7 +246,7 @@ TEST_F(replication_config_test, buffer_size_default_is_1_mib) {
     EXPECT_EQ(result.slot_count, 256U);
 }
 
-// MiB の指定が、スロット数 (4 KiB 単位) に換算される
+// The size given in MiB is converted into the number of slots (4 KiB each)
 TEST_F(replication_config_test, buffer_size_is_converted_to_slots) {
     EXPECT_EQ(parse_rdma_replication_buffer_size_mb(std::string{"1"}).slot_count, 256U);
     EXPECT_EQ(parse_rdma_replication_buffer_size_mb(std::string{"4"}).slot_count, 1024U);
@@ -254,7 +254,7 @@ TEST_F(replication_config_test, buffer_size_is_converted_to_slots) {
     EXPECT_EQ(parse_rdma_replication_buffer_size_mb(std::string{"007"}).slot_count, 1792U);
 }
 
-// 上限は、スロット数が符号つき 32 ビットに収まる範囲である
+// The upper limit is the range where the number of slots fits in a signed 32-bit integer
 TEST_F(replication_config_test, buffer_size_upper_boundary) {
     auto accepted = parse_rdma_replication_buffer_size_mb(std::string{"8388607"});
     EXPECT_TRUE(accepted.ok);

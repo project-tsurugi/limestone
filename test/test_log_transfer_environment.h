@@ -21,11 +21,12 @@
 namespace limestone::testing {
 
 /**
- * @brief テストが datastore に渡す、環境変数の値の写し。
+ * @brief The copy of the values of the environment variables that a test gives to the datastore.
  *
- * 生きている間、以後に作る datastore は、環境変数を読まずに、この内容を使う。値は、メンバへの代入で設定する。
- * setenv を呼ばないので、裏のスレッドの getenv と競合しない。
- * テストのフィクスチャのメンバとして持つ。同時に 2 つ以上は作らないこと。
+ * While it is alive, the datastores created after it use its content without reading the environment variables.
+ * The values are set by assigning to the members. setenv is not called, so there is no race with the getenv of
+ * a background thread.
+ * A test fixture has it as a member. Do not create two or more at the same time.
  */
 class test_log_transfer_environment : public limestone::internal::log_transfer_environment {
 public:

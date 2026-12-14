@@ -91,7 +91,7 @@ std::string read_file(boost::filesystem::path const& path) {
 
 class scenario_test : public ::testing::Test, public ::testing::WithParamInterface<scenario_param> {
 protected:
-    // datastore へ渡す、環境変数の値の写し (setenv の代わり)
+    // The copy of the values of the environment variables given to the datastore (instead of setenv)
     limestone::testing::test_log_transfer_environment log_transfer_environment_{};
 
     void SetUp() override {
@@ -125,8 +125,8 @@ protected:
         // cleanup datastore
         ds.reset();
 
-        // cleanup environment variable. レプリカと master の裏のスレッドが止まってから行う (動いている最中に
-        // unsetenv を呼ぶと、ログの出力の中の getenv と競合する)
+        // cleanup environment variable. This is done after the background threads of the replica and the master
+        // stop (unsetenv called while they run races with the getenv in the log output)
         unsetenv("GLOG_logtostderr");
         unsetenv("GLOG_logbufsecs");
 
@@ -146,8 +146,9 @@ protected:
             FAIL() << "Failed to create stderr pipe";
         }
 
-        // 子プロセス (tgreplica) は、環境変数から設定を読む。fork の後に setenv は呼べないので、子プロセスへ渡す
-        // 環境変数と引数を、fork の前に組み立てる
+        // The child process (tgreplica) reads the settings from the environment variables. setenv cannot be called
+        // after fork, so the environment variables and the arguments given to the child process are built before
+        // fork
         std::vector<std::string> child_environment{};
         for (char** entry = environ; *entry != nullptr; ++entry) {
             child_environment.emplace_back(*entry);

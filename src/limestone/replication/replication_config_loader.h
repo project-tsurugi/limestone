@@ -29,7 +29,7 @@ namespace limestone::replication {
  * @brief Source-independent, typed input for building a replication_config.
  */
 struct replication_config_input {
-    internal::log_transfer_mode mode{internal::log_transfer_mode::none}; ///< モードの指定。
+    internal::log_transfer_mode mode{internal::log_transfer_mode::none}; ///< The given mode.
     std::optional<std::string> handshake_socket{};   ///< UDS path of the handshake daemon.
     std::optional<std::uint64_t> service_id{};       ///< Handshake service_id.
     bool endpoint_defined{false};                    ///< Whether a TCP endpoint is configured.
@@ -47,12 +47,13 @@ struct replication_config_parse_result {
 /**
  * @brief Validates typed input values and builds a replication_config.
  *
- * レプリケーションのモードは、input.mode だけで決まる。接続の設定の有無は、モードの判定に使わない。
- * - replication_rdma: rdma モード。RDMA を有効にしたビルド、空でないソケットパス、予約された値
- *   (0 と uint64 の最大値は rdma-comm-lib が予約している) でない service_id が要る。
- *   endpoint_defined は参照しない。
- * - replication_tcp: tcp モード。endpoint_defined が要る。handshake_socket と service_id は参照しない。
- * - none、remote_recovery_rdma: レプリケーションは無効。接続の設定は参照しない。
+ * The replication mode is determined by input.mode alone. The presence of the connection settings does not
+ * select the mode.
+ * - replication_rdma: rdma mode. Requires a build with RDMA support, a
+ *   non-empty socket path, and a service_id that is not a reserved value
+ *   (0 and uint64 max are reserved by rdma-comm-lib). endpoint_defined is not referred to.
+ * - replication_tcp: tcp mode. Requires endpoint_defined. handshake_socket and service_id are not referred to.
+ * - none, remote_recovery_rdma: replication disabled. The connection settings are not referred to.
  *
  * @param input Typed input values.
  * @return Result carrying the built configuration or the failure reason.
@@ -71,30 +72,31 @@ struct replication_config_parse_result {
  */
 [[nodiscard]] std::optional<std::uint64_t> parse_service_id(std::string const& text);
 
-/// @brief RDMA のレプリケーションの送信バッファの、1 MiB あたりのスロット数 (スロットは 4 KiB)
+/// @brief The number of slots per MiB of the send buffer of RDMA replication (a slot is 4 KiB)
 inline constexpr std::uint32_t rdma_slots_per_mib = 256;
 
-/// @brief RDMA のレプリケーションの送信バッファの大きさの既定値 (MiB)
+/// @brief The default size of the send buffer of RDMA replication (MiB)
 inline constexpr std::uint32_t default_rdma_replication_buffer_size_mb = 1;
 
 /**
- * @brief RDMA のレプリケーションの送信バッファの大きさの指定を読んだ結果。
+ * @brief Result of reading the given size of the send buffer of RDMA replication.
  */
 struct rdma_replication_buffer_size_parse_result {
-    bool ok{false};               ///< 検査の結果。
-    std::string error_message{};  ///< 失敗の理由。ok のときは空。
-    std::uint32_t slot_count{0};  ///< バッファの大きさ (スロット数)。ok でないときは 0。
+    bool ok{false};               ///< Outcome of the validation.
+    std::string error_message{};  ///< Reason of the failure; empty when ok.
+    std::uint32_t slot_count{0};  ///< Size of the buffer (the number of slots); 0 when not ok.
 };
 
 /**
- * @brief RDMA のレプリケーションの送信バッファの大きさ (TSURUGI_RDMA_REPLICATION_BUFFER_SIZE_MB の値) を検査して、
- *        スロット数にする。
+ * @brief Validates the size of the send buffer of RDMA replication (the value of
+ *        TSURUGI_RDMA_REPLICATION_BUFFER_SIZE_MB) and converts it into the number of slots.
  *
- * 値は、MiB 単位の 10 進の整数で、1 以上、スロット数が符号つき 32 ビットに収まる範囲 (8388607 以下) であること。
- * 数字以外の文字 (符号、空白を含む) は受け付けない。指定がなければ、既定値 (1 MiB) を使う。
+ * The value must be a decimal integer in MiB, at least 1 and within the range where the number of slots fits in
+ * a signed 32-bit integer (at most 8388607). Characters other than digits (including a sign and whitespace) are
+ * not accepted. The default (1 MiB) is used when the value is not given.
  *
- * @param text 環境変数の値。設定されていなければ std::nullopt
- * @return スロット数、または失敗の理由
+ * @param text The value of the environment variable; std::nullopt when it is not set.
+ * @return The number of slots, or the reason of the failure.
  */
 [[nodiscard]] rdma_replication_buffer_size_parse_result parse_rdma_replication_buffer_size_mb(
     std::optional<std::string> const& text);
@@ -102,12 +104,12 @@ struct rdma_replication_buffer_size_parse_result {
 /**
  * @brief Builds a replication_config from the values of the environment variables.
  *
- * モードが参照する値だけを使い (replication_rdma では TSURUGI_RDMA_HANDSHAKE_SOCKET と
- * TSURUGI_RDMA_SERVICE_ID、replication_tcp では TSURUGI_TCP_ENDPOINT)、検査を
- * make_replication_config() に任せる。
+ * Uses only the values the mode refers to (TSURUGI_RDMA_HANDSHAKE_SOCKET and
+ * TSURUGI_RDMA_SERVICE_ID in replication_rdma, TSURUGI_TCP_ENDPOINT in replication_tcp),
+ * then delegates the validation to make_replication_config().
  *
- * @param environment 環境変数の値の写し
- * @param mode モードの指定
+ * @param environment The copy of the values of the environment variables.
+ * @param mode The given mode.
  * @return Result carrying the built configuration or the failure reason.
  */
 [[nodiscard]] replication_config_parse_result load_replication_config_from_environment(

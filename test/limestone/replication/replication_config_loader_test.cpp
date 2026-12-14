@@ -32,7 +32,8 @@ using limestone::replication::replication_mode;
 
 class replication_config_loader_test : public ::testing::Test {
 protected:
-    // 設定の読み込みと datastore へ渡す、環境変数の値の写し (setenv の代わり)
+    // The copy of the values of the environment variables given to the loading of the settings and to the
+    // datastore (instead of setenv)
     limestone::testing::test_log_transfer_environment log_transfer_environment_{};
 
     static limestone::api::configuration make_conf() {
@@ -54,7 +55,8 @@ TEST_F(replication_config_loader_test, no_env_means_replication_disabled) {
     EXPECT_EQ(result.config.mode(), replication_mode::none);
 }
 
-// モードが none のときは、接続の設定の環境変数を参照しない (値が不正でも、失敗にしない)
+// When the mode is none, the environment variables of the connection settings are not referred to (an invalid
+// value does not cause a failure)
 TEST_F(replication_config_loader_test, mode_none_ignores_connection_env) {
     log_transfer_environment_.tcp_endpoint = "tcp://localhost:12345";
     log_transfer_environment_.rdma_handshake_socket = "/tmp/hs.sock";
@@ -85,7 +87,8 @@ TEST_F(replication_config_loader_test, tcp_mode_without_endpoint_env_is_rejected
     EXPECT_EQ(result.config.mode(), replication_mode::none);
 }
 
-// tcp モードでは、RDMA の接続の設定の環境変数を参照しない (値が不正でも、失敗にしない)
+// In tcp mode the environment variables of the RDMA connection settings are not referred to (an invalid value
+// does not cause a failure)
 TEST_F(replication_config_loader_test, tcp_mode_ignores_rdma_env) {
     log_transfer_environment_.tcp_endpoint = "tcp://localhost:12345";
     log_transfer_environment_.rdma_handshake_socket = "";
@@ -95,7 +98,7 @@ TEST_F(replication_config_loader_test, tcp_mode_ignores_rdma_env) {
     EXPECT_EQ(result.config.mode(), replication_mode::tcp);
 }
 
-// 接続の設定があっても、モードの指定がなければ、通常の起動になる
+// Even with the connection settings, the startup is normal when the mode is not given
 TEST_F(replication_config_loader_test, datastore_ignores_connection_env_without_mode) {
     log_transfer_environment_.tcp_endpoint = "tcp://localhost:12345";
     log_transfer_environment_.rdma_service_id = "abc";
@@ -117,7 +120,7 @@ TEST_F(replication_config_loader_test, datastore_construction_fails_in_tcp_mode_
     EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception);
 }
 
-// tcp モードでは、RDMA の送信バッファの大きさを参照しない (値が不正でも、起動は失敗しない)
+// In tcp mode the size of the RDMA send buffer is not referred to (an invalid value does not fail the startup)
 TEST_F(replication_config_loader_test, datastore_construction_ignores_rdma_buffer_size_in_tcp_mode) {
     log_transfer_environment_.log_transfer_mode = "replication-tcp";
     log_transfer_environment_.tcp_endpoint = "tcp://localhost:12345";
@@ -140,7 +143,7 @@ TEST_F(replication_config_loader_test, rdma_mode_reads_socket_and_service_id_env
     EXPECT_EQ(result.config.service_id(), 100U);
 }
 
-// rdma モードでは、TCP の接続の設定の環境変数を参照しない
+// In rdma mode the environment variable of the TCP connection settings is not referred to
 TEST_F(replication_config_loader_test, rdma_mode_ignores_endpoint_env) {
     log_transfer_environment_.rdma_handshake_socket = "/tmp/hs.sock";
     log_transfer_environment_.rdma_service_id = "100";
@@ -166,7 +169,7 @@ TEST_F(replication_config_loader_test, datastore_construction_fails_on_invalid_c
     EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception);
 }
 
-// 送信バッファの大きさの指定がなければ、既定値で起動する
+// When the size of the send buffer is not given, the startup uses the default
 TEST_F(replication_config_loader_test, datastore_construction_succeeds_in_rdma_mode_without_buffer_size) {
     log_transfer_environment_.log_transfer_mode = "replication-rdma";
     log_transfer_environment_.rdma_handshake_socket = "/tmp/hs.sock";
@@ -196,7 +199,7 @@ TEST_F(replication_config_loader_test, datastore_construction_succeeds_in_rdma_m
     EXPECT_NO_THROW(limestone::api::datastore_test ds{conf});
 }
 
-// 一時的: リモートからのリカバリの起動処理を入れるまで、このモードでの起動は失敗する
+// Temporary: the startup in this mode fails until the startup of the remote recovery is implemented
 TEST_F(replication_config_loader_test, datastore_construction_fails_in_remote_recovery_mode) {
     log_transfer_environment_.log_transfer_mode = "remote-recovery-rdma";
     log_transfer_environment_.rdma_handshake_socket = "/tmp/hs.sock";

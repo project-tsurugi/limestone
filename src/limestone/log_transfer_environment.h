@@ -21,9 +21,9 @@
 namespace limestone::internal {
 
 /**
- * @brief 他のサーバとのやり取りの設定に使う、環境変数の値の写し。
+ * @brief A copy of the values of the environment variables for the settings of the exchange with other servers.
  *
- * 値は、解釈する前の文字列である。設定されていない環境変数は、std::nullopt になる。
+ * The values are the strings before the interpretation. A variable that is not set is std::nullopt.
  */
 struct log_transfer_environment {
     std::optional<std::string> log_transfer_mode{};     ///< TSURUGI_LOG_TRANSFER_MODE
@@ -36,8 +36,8 @@ struct log_transfer_environment {
 };
 
 /**
- * @brief 環境変数を読んで、値の写しを作る。
- * @return 呼び出した時点の、環境変数の値の写し
+ * @brief Reads the environment variables and creates the copy of their values.
+ * @return The copy of the values of the environment variables at the time of the call.
  */
 [[nodiscard]] log_transfer_environment read_log_transfer_environment();
 

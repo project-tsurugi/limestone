@@ -45,9 +45,9 @@ TEST_F(log_transfer_mode_test, replication_tcp_is_accepted) {
 }
 
 TEST_F(log_transfer_mode_test, unknown_values_are_rejected) {
-    // 空文字列は、環境変数が空の値で設定されている場合にあたる。
-    // remote-recovery-tcp は、まだ定めていない値なので、設定の誤りとして扱う。
-    // "none" は、表示のための文字列で、指定できる値ではない
+    // The empty string is the case where the environment variable is set to an empty value.
+    // remote-recovery-tcp is a value not defined yet, so it is a misconfiguration.
+    // "none" is the string for display and is not a value that can be given
     for (char const* text : {"", " ", "none", "tcp", "rdma", "replication", "Replication-TCP", "replication-tcp ",
                              " replication-rdma", "remote-recovery-tcp", "remote-recovery"}) {
         log_transfer_mode_parse_result result = parse_log_transfer_mode(std::string{text});

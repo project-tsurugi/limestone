@@ -104,7 +104,7 @@ constexpr std::uint64_t stub_master_instance_id = 0xF00DU;
  */
 class rdma_establish_replica_session_test : public ::testing::Test {
 protected:
-    // datastore へ渡す、環境変数の値の写し (setenv の代わり)
+    // The copy of the values of the environment variables given to the datastore (instead of setenv)
     limestone::testing::test_log_transfer_environment log_transfer_environment_{};
 
     void SetUp() override {

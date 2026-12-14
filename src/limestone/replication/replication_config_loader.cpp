@@ -110,7 +110,7 @@ replication_config_parse_result load_replication_config_from_environment(
     replication_config_input input{};
     input.mode = mode;
 
-    // モードが参照しない値は、使わない (値が不正でも、失敗にしない)
+    // The values the mode does not refer to are not used (an invalid value does not cause a failure)
     if (mode == internal::log_transfer_mode::replication_rdma) {
         input.handshake_socket = environment.rdma_handshake_socket;
         if (environment.rdma_service_id.has_value()) {

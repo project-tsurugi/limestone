@@ -106,7 +106,7 @@ int main(int argc, char* argv[]) {
         show_usage(program_name);
         return 1;
     }
-    // tgreplica が受け付けるモードは、レプリケーションの 2 つだけである。未設定も、設定の誤りとして扱う
+    // tgreplica accepts only the two replication modes. The mode not being set is also a misconfiguration
     if (mode_result.mode == limestone::internal::log_transfer_mode::none) {
         std::cerr << "Error: TSURUGI_LOG_TRANSFER_MODE environment variable is not set." << std::endl;
         show_usage(program_name);

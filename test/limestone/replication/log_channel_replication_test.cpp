@@ -69,7 +69,7 @@ protected:
 // on RDMA-enabled builds.
 class log_channel_replication_test : public ::testing::Test {
 protected:
-    // datastore へ渡す、環境変数の値の写し (setenv の代わり)
+    // The copy of the values of the environment variables given to the datastore (instead of setenv)
     limestone::testing::test_log_transfer_environment log_transfer_environment_{};
 
     std::unique_ptr<api::datastore_test> datastore_;

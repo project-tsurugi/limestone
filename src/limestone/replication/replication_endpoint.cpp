@@ -35,8 +35,9 @@ replication_endpoint::replication_endpoint(std::optional<std::string> const& end
     sockaddr_.sin_port = 0;
     sockaddr_.sin_addr.s_addr = inet_addr("0.0.0.0");
 
-    // このクラスは、モード (TSURUGI_LOG_TRANSFER_MODE) を見ずに、TSURUGI_TCP_ENDPOINT の値を常に解釈する。
-    // 解釈した結果を使うかどうかは、利用側がモードで決める
+    // This class always interprets the value of TSURUGI_TCP_ENDPOINT without looking at the mode
+    // (TSURUGI_LOG_TRANSFER_MODE). Whether to use the interpreted result is decided by the user of the class
+    // according to the mode
     if (endpoint_text.has_value()) {
         env_defined_ = true;
         endpoint_is_valid_ = parse_endpoint(*endpoint_text);

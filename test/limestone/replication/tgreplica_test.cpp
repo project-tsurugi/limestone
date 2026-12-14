@@ -29,15 +29,15 @@ namespace limestone::testing {
 namespace {
 
 struct tgreplica_run_result {
-    int exit_code{};        // 終了コード。シグナルで終わったときは -1
-    std::string output{};   // 標準出力と標準エラー出力
+    int exit_code{};        // exit code; -1 when it ended by a signal
+    std::string output{};   // stdout and stderr
 };
 
 }  // namespace
 
-// tgreplica の main() の、起動時の設定の検査を確かめる。
-// 設定の誤りでは、tgreplica は待ち受けを始めずに、エラーを出して終了コード 1 で終わる。
-// 環境変数は、起動するコマンドにだけ渡す (このプロセスの環境変数は変えない)
+// Checks the validation of the settings at the startup in main() of tgreplica.
+// On a misconfiguration tgreplica does not start listening, writes an error and ends with the exit code 1.
+// The environment variables are given only to the started command (the environment of this process is not changed)
 class tgreplica_test : public ::testing::Test {
 protected:
     static constexpr const char* location = "/tmp/tgreplica_test";
@@ -51,8 +51,9 @@ protected:
         boost::filesystem::remove_all(location);
     }
 
-    // settings は、"NAME=VALUE NAME=VALUE" の形の、tgreplica に渡す環境変数。
-    // このプロセスから引き継ぐ値に左右されないように、関係する環境変数をすべて外してから設定する
+    // settings is the environment variables given to tgreplica, in the form "NAME=VALUE NAME=VALUE".
+    // All the related variables are unset before they are set, so that the values inherited from this process do
+    // not affect the result
     static tgreplica_run_result run_tgreplica(std::string const& settings) {
         std::string const command = std::string{"env"}
             + " -u TSURUGI_LOG_TRANSFER_MODE -u TSURUGI_TCP_ENDPOINT"
@@ -83,18 +84,18 @@ protected:
         EXPECT_EQ(result.exit_code, 1) << "settings: " << settings << "\noutput:\n" << result.output;
         EXPECT_NE(result.output.find(expected_message), std::string::npos)
             << "settings: " << settings << "\noutput:\n" << result.output;
-        // 設定の誤りでは、使い方を表示する
+        // The usage is shown on a misconfiguration
         EXPECT_NE(result.output.find("Usage:"), std::string::npos)
             << "settings: " << settings << "\noutput:\n" << result.output;
     }
 };
 
-// モードの指定がないのは、tgreplica では設定の誤りである
+// The mode not being given is a misconfiguration for tgreplica
 TEST_F(tgreplica_test, mode_not_set_is_an_error) {
     expect_configuration_error("", "TSURUGI_LOG_TRANSFER_MODE environment variable is not set");
 }
 
-// 接続の設定があっても、モードの指定がなければ、設定の誤りである
+// Even with the connection settings, it is a misconfiguration when the mode is not given
 TEST_F(tgreplica_test, mode_not_set_is_an_error_even_with_endpoint) {
     expect_configuration_error(
         "TSURUGI_TCP_ENDPOINT=tcp://127.0.0.1:12345", "TSURUGI_LOG_TRANSFER_MODE environment variable is not set");
@@ -118,7 +119,7 @@ TEST_F(tgreplica_test, tcp_mode_with_invalid_endpoint_is_an_error) {
 
 #ifdef LIMESTONE_ENABLE_RDMA
 
-// リモートからのリカバリのモードは、値としては正しいが、tgreplica は受け付けない
+// The mode of the remote recovery is a valid value, but tgreplica does not accept it
 TEST_F(tgreplica_test, remote_recovery_mode_is_not_accepted) {
     expect_configuration_error(
         "TSURUGI_LOG_TRANSFER_MODE=remote-recovery-rdma",
@@ -139,7 +140,7 @@ TEST_F(tgreplica_test, rdma_mode_without_service_id_is_an_error) {
 
 #else // LIMESTONE_ENABLE_RDMA
 
-// RDMA を無効にしたビルドでは、rdma 系のモードは設定の誤りである
+// On a build without RDMA the RDMA modes are misconfigurations
 TEST_F(tgreplica_test, rdma_modes_are_errors_without_rdma_build) {
     expect_configuration_error("TSURUGI_LOG_TRANSFER_MODE=replication-rdma", "ENABLE_RDMA=OFF");
     expect_configuration_error("TSURUGI_LOG_TRANSFER_MODE=remote-recovery-rdma", "ENABLE_RDMA=OFF");

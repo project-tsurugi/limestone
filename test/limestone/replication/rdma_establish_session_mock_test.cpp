@@ -57,7 +57,7 @@ using limestone::replication::rdma_sender_base;
 using limestone::replication::replication_protocol_version;
 
 constexpr std::uint64_t service_id = 57U;
-// 送信バッファの大きさ 1 MiB (環境変数の指定) にあたるスロット数
+// The number of slots for the send buffer of 1 MiB (the size given by the environment variable)
 constexpr std::uint32_t slot_count = 256U;
 
 // Arbitrary non-zero sentinels; nothing in the fake stack dereferences them.
@@ -233,7 +233,7 @@ public:
  */
 class rdma_establish_session_mock_test : public ::testing::Test {
 protected:
-    // datastore へ渡す、環境変数の値の写し (setenv の代わり)
+    // The copy of the values of the environment variables given to the datastore (instead of setenv)
     limestone::testing::test_log_transfer_environment log_transfer_environment_{};
 
     static constexpr char const* handshake_socket_path = "mock-handshake.sock";

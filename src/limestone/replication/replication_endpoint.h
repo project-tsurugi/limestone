@@ -44,8 +44,8 @@
      /// Otherwise, default dummy values ("0.0.0.0" and port 0) remain.
      replication_endpoint();
 
-     /// 環境変数を読まずに、TSURUGI_TCP_ENDPOINT の値から作る。
-     /// @param endpoint_text 環境変数の値。設定されていなければ std::nullopt
+     /// Constructor: Creates it from the value of TSURUGI_TCP_ENDPOINT without reading the environment variable.
+     /// @param endpoint_text The value of the environment variable; std::nullopt when it is not set.
      explicit replication_endpoint(std::optional<std::string> const& endpoint_text);
 
      /// Returns true if the environment variable is defined.

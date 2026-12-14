@@ -206,7 +206,7 @@ void expect_no_new_tcp_sockets(pid_t pid, std::set<std::string> const& baseline,
  */
 class scenario_tcpless_rdma_test : public ::testing::Test {
 protected:
-    // datastore へ渡す、環境変数の値の写し (setenv の代わり)
+    // The copy of the values of the environment variables given to the datastore (instead of setenv)
     limestone::testing::test_log_transfer_environment log_transfer_environment_{};
 
     enum class replica_mode { process, thread };
@@ -279,7 +279,7 @@ protected:
     // registration reaches the daemon: there is no master-side retry, so the master
     // must not start the handshake before the replica is seated.
     void start_replica_process() {
-        // tgreplica は別のプロセスなので、設定を環境変数で渡す
+        // tgreplica is another process, so the settings are given by the environment variables
         replica_ = std::make_unique<daemon_process>(
             std::vector<std::string>{replica_location}, TGREPLICA_BIN,
             std::vector<std::string>{

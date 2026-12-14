@@ -44,7 +44,7 @@ constexpr const char* parent_directory = "/tmp/datastore_test";
 
 class datastore_test : public ::testing::Test {
 public:
-    // datastore へ渡す、環境変数の値の写し (setenv の代わり)
+    // The copy of the values of the environment variables given to the datastore (instead of setenv)
     limestone::testing::test_log_transfer_environment log_transfer_environment_{};
 
     static inline std::atomic<std::size_t> durable_epoch_{0};
@@ -509,7 +509,8 @@ TEST_F(datastore_test, altimeter_wal_shipped_log_written) { // NOLINT
         auto* impl = datastore_->get_impl();
         ASSERT_NE(impl, nullptr);
 
-        // レプリカとの接続は作らない。送信はテスト用の関数に差し替えるので、レプリカが「ある」状態だけを作る
+        // No connection with the replica is created. The sending is replaced with a function for the test, so only
+        // the state where the replica exists is made
         impl->set_replica_exists_for_test();
         impl->set_group_commit_sender_for_tests([](uint64_t) { return false; });
         EXPECT_FALSE(impl->propagate_group_commit(100));

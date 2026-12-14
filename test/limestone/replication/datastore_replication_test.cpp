@@ -49,7 +49,7 @@ constexpr const char* replica = "/tmp/datastore_replication_test/replica";
 
 class datastore_replication_test : public ::testing::Test {
 protected:
-    // datastore へ渡す、環境変数の値の写し (setenv の代わり)
+    // The copy of the values of the environment variables given to the datastore (instead of setenv)
     limestone::testing::test_log_transfer_environment log_transfer_environment_{};
 
     std::unique_ptr<api::datastore_test> datastore_;
@@ -123,7 +123,7 @@ private:
 
 TEST_F(datastore_replication_test, open_control_channel_success) {
     datastore_impl datastore;
-    // 接続を確立する前は、レプリカは「ない」
+    // Before the connection is established, the replica does not exist
     EXPECT_FALSE(datastore.has_replica());
 
     EXPECT_TRUE(datastore.open_control_channel());
@@ -169,7 +169,8 @@ TEST_F(datastore_replication_test, open_control_channel_with_no_endpoint) {
 TEST_F(datastore_replication_test, open_control_channel_via_datastore_ready) {
     gen_datastore();
     EXPECT_EQ(datastore_->get_impl()->get_control_channel(), nullptr);
-    // ready() の前は、レプリカは「ない」。ログチャネルごとの接続は、create_channel() が、設定に従って作っている
+    // Before ready() the replica does not exist. The connection of each log channel has been created by
+    // create_channel() according to the settings
     EXPECT_FALSE(datastore_->get_impl()->has_replica());
     EXPECT_NE(lc0_->get_impl()->get_replica_connector(), nullptr);
     EXPECT_NE(lc1_->get_impl()->get_replica_connector(), nullptr);

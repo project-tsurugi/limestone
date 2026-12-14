@@ -55,15 +55,17 @@ public:
     static constexpr std::chrono::milliseconds default_wait_timeout{5000};
 
     /**
-     * @param args 子プロセスの引数
-     * @param binary_path 子プロセスの実行ファイル
-     * @param extra_environment 子プロセスにだけ設定する環境変数。"NAME=VALUE" の形。このプロセスの環境変数は
-     *        変えない (setenv を呼ばない)。同じ名前がこのプロセスにあれば、子プロセスでは、こちらの値になる
+     * @param args the arguments of the child process
+     * @param binary_path the executable of the child process
+     * @param extra_environment the environment variables set only for the child process, in the form
+     *        "NAME=VALUE". The environment of this process is not changed (setenv is not called). If this
+     *        process has a variable of the same name, the child process gets the value given here
      */
     explicit daemon_process(std::vector<std::string> const& args,
         std::string const& binary_path = RDMA_HANDSHAKED_BIN,
         std::vector<std::string> const& extra_environment = {}) {
-        // 子プロセスへ渡す環境変数。fork の後に setenv は呼べないので、fork の前に組み立てる
+        // The environment variables given to the child process. setenv cannot be called after fork, so they are
+        // built before fork
         std::vector<std::string> environment_storage{"GLOG_logtostderr=1", "GLOG_v=30"};
         for (auto const& entry : extra_environment) {
             environment_storage.push_back(entry);

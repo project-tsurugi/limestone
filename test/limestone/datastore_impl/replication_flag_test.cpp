@@ -24,10 +24,10 @@ using limestone::api::datastore_impl;
 
 class replication_flag_test : public ::testing::Test {
 protected:
-    // datastore へ渡す、環境変数の値の写し (setenv の代わり)
+    // The copy of the values of the environment variables given to the datastore (instead of setenv)
     limestone::testing::test_log_transfer_environment log_transfer_environment_{};
 
-    // rdma モードのレプリケーションの設定にする (ソケットは開かない)
+    // Sets the settings of RDMA replication mode (the socket is not opened)
     void set_rdma_replication_mode() {
         log_transfer_environment_.log_transfer_mode = "replication-rdma";
         log_transfer_environment_.rdma_handshake_socket = "/tmp/hs.sock";
@@ -41,7 +41,8 @@ TEST_F(replication_flag_test, initial_has_no_replica_when_env_not_set) {
     EXPECT_FALSE(datastore.has_tcp_replication_endpoint());
 }
 
-// 構築の直後は、エンドポイントが有効でも、レプリカは「ない」。接続の確立に成功した時点で「ある」になる
+// Right after the construction the replica does not exist even with a valid endpoint. It comes to exist when
+// the connection is established
 TEST_F(replication_flag_test, initial_has_no_replica_even_with_valid_endpoint) {
     log_transfer_environment_.log_transfer_mode = "replication-tcp";
     log_transfer_environment_.tcp_endpoint = "tcp://localhost:1234";
@@ -58,7 +59,7 @@ TEST_F(replication_flag_test, initial_has_no_replica_when_invalid_endpoint) {
     EXPECT_FALSE(datastore.has_tcp_replication_endpoint());
 }
 
-// エンドポイントがあっても、tcp モードのレプリケーションでなければ、接続を作る設定にならない
+// Even with an endpoint, the settings are not to create the connection unless the mode is TCP replication
 TEST_F(replication_flag_test, tcp_replication_endpoint_requires_tcp_mode) {
     log_transfer_environment_.tcp_endpoint = "tcp://localhost:1234";
     datastore_impl datastore;
@@ -94,7 +95,7 @@ TEST_F(replication_flag_test, async_both_flags_enabled) {
     EXPECT_TRUE(ds.is_async_group_commit_enabled());
 }
 
-// rdma モードのレプリケーションでなければ、送信バッファの大きさを参照しない (値が不正でも)
+// The size of the send buffer is not referred to unless the mode is RDMA replication (even if the value is invalid)
 TEST_F(replication_flag_test, rdma_is_disabled_without_rdma_mode) {
     datastore_impl ds;
     EXPECT_FALSE(ds.is_rdma_enabled());
@@ -114,7 +115,7 @@ TEST_F(replication_flag_test, rdma_buffer_size_is_ignored_in_tcp_mode) {
 
 #ifdef LIMESTONE_ENABLE_RDMA
 
-// 指定がなければ、既定値の 1 MiB (256 スロット) になる
+// When the size is not given, it is the default of 1 MiB (256 slots)
 TEST_F(replication_flag_test, rdma_mode_default_buffer_size_is_1_mib) {
     set_rdma_replication_mode();
     datastore_impl ds;
@@ -123,7 +124,7 @@ TEST_F(replication_flag_test, rdma_mode_default_buffer_size_is_1_mib) {
     EXPECT_EQ(ds.rdma_slot_count().value(), 256);
 }
 
-// MiB の指定が、スロット数 (4 KiB 単位) に換算される
+// The size given in MiB is converted into the number of slots (4 KiB each)
 TEST_F(replication_flag_test, rdma_mode_buffer_size_is_converted_to_slots) {
     set_rdma_replication_mode();
     log_transfer_environment_.rdma_replication_buffer_size_mb = "4";
