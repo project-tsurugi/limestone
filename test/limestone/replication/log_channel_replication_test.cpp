@@ -94,11 +94,11 @@ protected:
 
         uint16_t port = get_free_port();
         start_replica_server(port);
-        setenv("TSURUGI_REPLICATION_ENDPOINT", ("tcp://127.0.0.1:" + std::to_string(port)).c_str(), 1);
+        setenv("TSURUGI_TCP_ENDPOINT", ("tcp://127.0.0.1:" + std::to_string(port)).c_str(), 1);
     }
 
     void TearDown() override {
-        unsetenv("TSURUGI_REPLICATION_ENDPOINT");
+        unsetenv("TSURUGI_TCP_ENDPOINT");
         unsetenv("REPLICATION_RDMA_SLOTS");
         unsetenv("REPLICATION_ASYNC_SESSION_CLOSE");
         stop_replica_server();
@@ -251,7 +251,7 @@ public:
 };
 
 TEST_F(log_channel_replication_test, replica_connector_setter_getter) {
-    unsetenv("TSURUGI_REPLICATION_ENDPOINT");
+    unsetenv("TSURUGI_TCP_ENDPOINT");
     gen_datastore();
     limestone::api::log_channel& channel = datastore_->create_channel();
 
@@ -264,7 +264,7 @@ TEST_F(log_channel_replication_test, replica_connector_setter_getter) {
 }
 
 TEST_F(log_channel_replication_test, replica_connector_disable) {
-    unsetenv("TSURUGI_REPLICATION_ENDPOINT");
+    unsetenv("TSURUGI_TCP_ENDPOINT");
     gen_datastore();
     limestone::api::log_channel& channel = datastore_->create_channel();
 

@@ -27,7 +27,7 @@
      TCP,
  };
  
- /// Class to parse and manage the TSURUGI_REPLICATION_ENDPOINT environment variable.
+ /// Class to parse and manage the TSURUGI_TCP_ENDPOINT environment variable.
  /// 
  /// This class supports endpoints specified either as a hostname or an IP address (IPv4 only),
  /// and pre-generates the resolved IP address and sockaddr_in structure in the constructor.
@@ -37,7 +37,7 @@
  /// Note: This implementation is IPv4-only. IPv6 addresses are not supported.
  class replication_endpoint {
  public:
-     /// Constructor: Retrieves, parses, and resolves the TSURUGI_REPLICATION_ENDPOINT environment variable.
+     /// Constructor: Retrieves, parses, and resolves the TSURUGI_TCP_ENDPOINT environment variable.
      /// If the variable is defined and both parsing and name resolution succeed,
      /// the resolved IP and sockaddr_in are generated.
      /// Otherwise, default dummy values ("0.0.0.0" and port 0) remain.

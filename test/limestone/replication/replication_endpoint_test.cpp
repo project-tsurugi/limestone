@@ -40,14 +40,14 @@ class replication_endpoint_test : public ::testing::Test {
 protected:
     void TearDown() override {
         // Cleanup environment variable after each test.
-        unset_env("TSURUGI_REPLICATION_ENDPOINT");
+        unset_env("TSURUGI_TCP_ENDPOINT");
     }
 };
 
 // Test case: environment variable is not set.
 TEST_F(replication_endpoint_test, env_not_set) {
     // Ensure the variable is not set.
-    unset_env("TSURUGI_REPLICATION_ENDPOINT");
+    unset_env("TSURUGI_TCP_ENDPOINT");
     replication_endpoint ep;
     EXPECT_FALSE(ep.env_defined());
     EXPECT_FALSE(ep.is_valid());
@@ -59,7 +59,7 @@ TEST_F(replication_endpoint_test, env_not_set) {
 // Test case: valid endpoint string (using localhost and a test port).
 TEST_F(replication_endpoint_test, valid_endpoint) {
     // Set environment variable with a valid endpoint.
-    set_env("TSURUGI_REPLICATION_ENDPOINT", "tcp://localhost:1234");
+    set_env("TSURUGI_TCP_ENDPOINT", "tcp://localhost:1234");
     replication_endpoint ep;
     EXPECT_TRUE(ep.env_defined());
     EXPECT_TRUE(ep.is_valid());
@@ -84,7 +84,7 @@ TEST_F(replication_endpoint_test, valid_endpoint) {
 // Test case: invalid endpoint string.
 TEST_F(replication_endpoint_test, invalid_endpoint) {
     // Set environment variable with an invalid endpoint string.
-    set_env("TSURUGI_REPLICATION_ENDPOINT", "invalid_endpoint");
+    set_env("TSURUGI_TCP_ENDPOINT", "invalid_endpoint");
     replication_endpoint ep;
     // Env is defined but parsing fails.
     EXPECT_TRUE(ep.env_defined());
@@ -99,7 +99,7 @@ TEST_F(replication_endpoint_test, invalid_endpoint) {
 // Here we use a hostname that is extremely unlikely to resolve.
 TEST_F(replication_endpoint_test, resolution_failure) {
     // "nonexistent.invalid" is reserved for invalid domains.
-    set_env("TSURUGI_REPLICATION_ENDPOINT", "tcp://nonexistent.invalid:1234");
+    set_env("TSURUGI_TCP_ENDPOINT", "tcp://nonexistent.invalid:1234");
     replication_endpoint ep;
     EXPECT_TRUE(ep.env_defined());
     EXPECT_FALSE(ep.is_valid());

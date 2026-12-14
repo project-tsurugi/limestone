@@ -240,13 +240,13 @@ persistent_callbackが呼ばれるようになる。
 
 ### マスター
 
-* TSURUGI_REPLICATION_ENDPOINT
+* TSURUGI_TCP_ENDPOINT
   * `tcp://<host>:<port>`
   * 接続するレプリカのIPアドレスとポートを指定する
 
 ### レプリカ
 
-* TSURUGI_REPLICATION_ENDPOINT
+* TSURUGI_TCP_ENDPOINT
   * `tcp://<host>:<port>`
   * 自身がリッスンするホストとポートを指定する。
 * ログディレクトリのパス

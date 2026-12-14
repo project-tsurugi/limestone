@@ -121,15 +121,15 @@ protected:
 
         // The replica_server's internal datastore loads the replication configuration
         // from the environment, so these must be in place before initialize().
-        ::setenv("TSURUGI_REPLICATION_HANDSHAKE_SOCKET", server_socket_path_.c_str(), 1);
-        ::setenv("TSURUGI_REPLICATION_SERVICE_ID", "58", 1);
+        ::setenv("TSURUGI_RDMA_HANDSHAKE_SOCKET", server_socket_path_.c_str(), 1);
+        ::setenv("TSURUGI_RDMA_SERVICE_ID", "58", 1);
         ::setenv("REPLICATION_RDMA_SLOTS", "4", 1);
-        ::unsetenv("TSURUGI_REPLICATION_ENDPOINT");
+        ::unsetenv("TSURUGI_TCP_ENDPOINT");
     }
 
     void TearDown() override {
-        ::unsetenv("TSURUGI_REPLICATION_HANDSHAKE_SOCKET");
-        ::unsetenv("TSURUGI_REPLICATION_SERVICE_ID");
+        ::unsetenv("TSURUGI_RDMA_HANDSHAKE_SOCKET");
+        ::unsetenv("TSURUGI_RDMA_SERVICE_ID");
         ::unsetenv("REPLICATION_RDMA_SLOTS");
         client_.reset();
         server_.reset();

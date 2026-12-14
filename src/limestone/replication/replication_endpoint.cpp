@@ -30,8 +30,8 @@ replication_endpoint::replication_endpoint() {
     sockaddr_.sin_port = 0;
     sockaddr_.sin_addr.s_addr = inet_addr("0.0.0.0");
 
-    // Retrieve the TSURUGI_REPLICATION_ENDPOINT environment variable.
-    const char* env_val = std::getenv("TSURUGI_REPLICATION_ENDPOINT");
+    // Retrieve the TSURUGI_TCP_ENDPOINT environment variable.
+    const char* env_val = std::getenv("TSURUGI_TCP_ENDPOINT");
     if (env_val) {
         env_defined_ = true;
         endpoint_is_valid_ = parse_endpoint(std::string(env_val));

@@ -55,7 +55,7 @@ protected:
         unsetenv("REPLICATION_RDMA_SLOTS");
 
         const std::uint16_t port = get_free_port();
-        setenv("TSURUGI_REPLICATION_ENDPOINT", ("tcp://127.0.0.1:" + std::to_string(port)).c_str(), 1);
+        setenv("TSURUGI_TCP_ENDPOINT", ("tcp://127.0.0.1:" + std::to_string(port)).c_str(), 1);
         limestone::replication::replication_endpoint endpoint{};
         server_.initialize(boost::filesystem::path(replica_location));
         ASSERT_TRUE(server_.start_listener(endpoint.get_sockaddr()));
@@ -74,7 +74,7 @@ protected:
             server_.shutdown();
             replica_thread_.join();
         }
-        unsetenv("TSURUGI_REPLICATION_ENDPOINT");
+        unsetenv("TSURUGI_TCP_ENDPOINT");
         boost::filesystem::remove_all(base_location);
     }
 

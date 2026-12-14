@@ -33,7 +33,7 @@ namespace {
 
 void show_usage(const std::string& program_name) {
     std::cerr << "Usage: " << program_name << " <logdir>" << std::endl;
-    std::cerr << "Note: The environment variable TSURUGI_REPLICATION_ENDPOINT must be set with the endpoint URL." << std::endl;
+    std::cerr << "Note: The environment variable TSURUGI_TCP_ENDPOINT must be set with the endpoint URL." << std::endl;
     std::cerr << "      For example: tcp://localhost:1234" << std::endl;
     std::cerr << "      The sort at startup can be configured with LIMESTONE_SORT_THREADS," << std::endl;
     std::cerr << "      LIMESTONE_SORT_ARENA_SIZE_MB, LIMESTONE_SORT_WORK_DIR and LIMESTONE_SORT_MERGE_FANIN."
@@ -145,14 +145,14 @@ int main(int argc, char* argv[]) {
         }
     }
     if (config.mode() == limestone::replication::replication_mode::none) {
-        std::cerr << "Error: TSURUGI_REPLICATION_ENDPOINT environment variable is not set." << std::endl;
+        std::cerr << "Error: TSURUGI_TCP_ENDPOINT environment variable is not set." << std::endl;
         show_usage(program_name);
         return 1;
     }
 
     limestone::replication::replication_endpoint endpoint{};
     if (!endpoint.is_valid()) {
-        std::cerr << "Error: Invalid endpoint specified in TSURUGI_REPLICATION_ENDPOINT." << std::endl;
+        std::cerr << "Error: Invalid endpoint specified in TSURUGI_TCP_ENDPOINT." << std::endl;
         show_usage(program_name);
         return 1;
     }

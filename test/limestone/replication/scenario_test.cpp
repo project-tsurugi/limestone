@@ -106,7 +106,7 @@ protected:
 
         // start replica server
         uint16_t port = get_free_port();
-        setenv("TSURUGI_REPLICATION_ENDPOINT", ("tcp://127.0.0.1:" + std::to_string(port)).c_str(), 1);
+        setenv("TSURUGI_TCP_ENDPOINT", ("tcp://127.0.0.1:" + std::to_string(port)).c_str(), 1);
         if (param.execute_as_process) {
             start_replica_as_process();
         } else {
@@ -117,7 +117,7 @@ protected:
 
     void TearDown() override {
         // cleanup environment variable
-        unsetenv("TSURUGI_REPLICATION_ENDPOINT");
+        unsetenv("TSURUGI_TCP_ENDPOINT");
         unsetenv("REPLICATION_RDMA_SLOTS");
         unsetenv("REPLICATION_ASYNC_SESSION_CLOSE");
         unsetenv("GLOG_logtostderr");
@@ -419,7 +419,7 @@ TEST_P(scenario_test, minimal_test) {
     stop_replica();
 
     // Start the master without a replica
-    unsetenv("TSURUGI_REPLICATION_ENDPOINT");
+    unsetenv("TSURUGI_TCP_ENDPOINT");
     gen_datastore(master_location);
 
     // Verify the snapshot

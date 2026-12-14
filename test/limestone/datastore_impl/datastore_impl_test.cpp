@@ -37,7 +37,7 @@ protected:
     ~datastore_impl_test() override = default;
     void TearDown() override
     {
-        unsetenv("TSURUGI_REPLICATION_ENDPOINT");
+        unsetenv("TSURUGI_TCP_ENDPOINT");
     }
 };
 
@@ -170,7 +170,7 @@ TEST_F(datastore_impl_test, generate_reference_tag_deterministic_and_unique) {
 }
 
 TEST_F(datastore_impl_test, propagate_group_commit_uses_sender_and_master_flag) {
-    setenv("TSURUGI_REPLICATION_ENDPOINT", "tcp://127.0.0.1:12345", 1);
+    setenv("TSURUGI_TCP_ENDPOINT", "tcp://127.0.0.1:12345", 1);
 
     datastore_impl datastore;
 
@@ -183,12 +183,12 @@ TEST_F(datastore_impl_test, propagate_group_commit_uses_sender_and_master_flag) 
     datastore.set_replica_role();
     EXPECT_FALSE(datastore.propagate_group_commit(3));
 
-    unsetenv("TSURUGI_REPLICATION_ENDPOINT");
+    unsetenv("TSURUGI_TCP_ENDPOINT");
 }
 
 #ifdef ENABLE_ALTIMETER
 TEST_F(datastore_impl_test, altimeter_wal_shipped_log_written) {
-    setenv("TSURUGI_REPLICATION_ENDPOINT", "tcp://127.0.0.1:12345", 1);
+    setenv("TSURUGI_TCP_ENDPOINT", "tcp://127.0.0.1:12345", 1);
     if (system("rm -rf /tmp/datastore_impl_test") != 0) {
         std::cerr << "cannot remove directory" << std::endl;
     }
@@ -218,11 +218,11 @@ TEST_F(datastore_impl_test, altimeter_wal_shipped_log_written) {
     EXPECT_NE(contents.find("result:1"), std::string::npos);
     EXPECT_NE(contents.find("result:2"), std::string::npos);
 
-    unsetenv("TSURUGI_REPLICATION_ENDPOINT");
+    unsetenv("TSURUGI_TCP_ENDPOINT");
 }
 
 TEST_F(datastore_impl_test, altimeter_wal_shipped_log_failure_written) {
-    setenv("TSURUGI_REPLICATION_ENDPOINT", "tcp://127.0.0.1:12345", 1);
+    setenv("TSURUGI_TCP_ENDPOINT", "tcp://127.0.0.1:12345", 1);
     if (system("rm -rf /tmp/datastore_impl_test") != 0) {
         std::cerr << "cannot remove directory" << std::endl;
     }
@@ -247,7 +247,7 @@ TEST_F(datastore_impl_test, altimeter_wal_shipped_log_failure_written) {
     EXPECT_NE(contents.find("wal_version:200"), std::string::npos);
     EXPECT_NE(contents.find("result:2"), std::string::npos);
 
-    unsetenv("TSURUGI_REPLICATION_ENDPOINT");
+    unsetenv("TSURUGI_TCP_ENDPOINT");
 }
 #endif
 #ifdef LIMESTONE_ENABLE_RDMA

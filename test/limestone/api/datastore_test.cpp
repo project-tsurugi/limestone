@@ -53,7 +53,7 @@ public:
     virtual void TearDown() {
         datastore_ = nullptr;
         limestone::testing::enable_exception_throwing = false;  // in case a test left it set
-        unsetenv("TSURUGI_REPLICATION_ENDPOINT");
+        unsetenv("TSURUGI_TCP_ENDPOINT");
         if (system("rm -rf /tmp/datastore_test") != 0) {
             std::cerr << "cannot remove directory" << std::endl;
         }
@@ -426,7 +426,7 @@ TEST_F(datastore_test, datastore_impl_identity_fields_are_set) { // NOLINT
 
 #ifdef ENABLE_ALTIMETER
 TEST_F(datastore_test, altimeter_wal_stored_log_written) { // NOLINT
-    unsetenv("TSURUGI_REPLICATION_ENDPOINT");
+    unsetenv("TSURUGI_TCP_ENDPOINT");
     if (system("rm -rf /tmp/datastore_test") != 0) {
         std::cerr << "cannot remove directory" << std::endl;
     }
@@ -455,7 +455,7 @@ TEST_F(datastore_test, altimeter_wal_stored_log_written) { // NOLINT
 }
 
 TEST_F(datastore_test, altimeter_wal_stored_log_failure_written) { // NOLINT
-    unsetenv("TSURUGI_REPLICATION_ENDPOINT");
+    unsetenv("TSURUGI_TCP_ENDPOINT");
     if (system("rm -rf /tmp/datastore_test") != 0) {
         std::cerr << "cannot remove directory" << std::endl;
     }
@@ -487,7 +487,7 @@ TEST_F(datastore_test, altimeter_wal_stored_log_failure_written) { // NOLINT
 }
 
 TEST_F(datastore_test, altimeter_wal_shipped_log_written) { // NOLINT
-    setenv("TSURUGI_REPLICATION_ENDPOINT", "tcp://127.0.0.1:12345", 1);
+    setenv("TSURUGI_TCP_ENDPOINT", "tcp://127.0.0.1:12345", 1);
     if (system("rm -rf /tmp/datastore_test") != 0) {
         std::cerr << "cannot remove directory" << std::endl;
     }
@@ -521,7 +521,7 @@ TEST_F(datastore_test, altimeter_wal_shipped_log_written) { // NOLINT
     EXPECT_NE(contents.find("result:1"), std::string::npos);
     EXPECT_NE(contents.find("result:2"), std::string::npos);
 
-    unsetenv("TSURUGI_REPLICATION_ENDPOINT");
+    unsetenv("TSURUGI_TCP_ENDPOINT");
 }
 #endif
 

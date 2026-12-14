@@ -214,9 +214,9 @@ protected:
         server_socket_path_ = std::string{base_location} + "/server.sock";
         client_socket_path_ = std::string{base_location} + "/client.sock";
 
-        ::setenv("TSURUGI_REPLICATION_SERVICE_ID", std::to_string(service_id).c_str(), 1);
+        ::setenv("TSURUGI_RDMA_SERVICE_ID", std::to_string(service_id).c_str(), 1);
         ::setenv("REPLICATION_RDMA_SLOTS", "1024", 1);
-        ::unsetenv("TSURUGI_REPLICATION_ENDPOINT");
+        ::unsetenv("TSURUGI_TCP_ENDPOINT");
     }
 
     void TearDown() override {
@@ -241,8 +241,8 @@ protected:
         replica_.reset();
         client_.reset();
         server_.reset();
-        ::unsetenv("TSURUGI_REPLICATION_HANDSHAKE_SOCKET");
-        ::unsetenv("TSURUGI_REPLICATION_SERVICE_ID");
+        ::unsetenv("TSURUGI_RDMA_HANDSHAKE_SOCKET");
+        ::unsetenv("TSURUGI_RDMA_SERVICE_ID");
         ::unsetenv("REPLICATION_RDMA_SLOTS");
         boost::filesystem::remove_all(base_location);
     }
@@ -278,7 +278,7 @@ protected:
     // registration reaches the daemon: there is no master-side retry, so the master
     // must not start the handshake before the replica is seated.
     void start_replica_process() {
-        ::setenv("TSURUGI_REPLICATION_HANDSHAKE_SOCKET", server_socket_path_.c_str(), 1);
+        ::setenv("TSURUGI_RDMA_HANDSHAKE_SOCKET", server_socket_path_.c_str(), 1);
         replica_ = std::make_unique<daemon_process>(
             std::vector<std::string>{replica_location}, TGREPLICA_BIN);
         ASSERT_TRUE(replica_->started());
@@ -301,7 +301,7 @@ protected:
         // settings from the environment, so set the handshake socket first, just as
         // the process mode does before launching tgreplica. gen_datastore() later
         // overwrites it with the client-side value for the master.
-        ::setenv("TSURUGI_REPLICATION_HANDSHAKE_SOCKET", server_socket_path_.c_str(), 1);
+        ::setenv("TSURUGI_RDMA_HANDSHAKE_SOCKET", server_socket_path_.c_str(), 1);
         server_impl_ = std::make_unique<limestone::replication::replica_server>();
         server_impl_->initialize(boost::filesystem::path{replica_location});
         replica_thread_ = std::thread([this]() {
@@ -337,7 +337,7 @@ protected:
     void run_wal_data_flow(replica_mode mode);
 
     void gen_datastore() {
-        ::setenv("TSURUGI_REPLICATION_HANDSHAKE_SOCKET", client_socket_path_.c_str(), 1);
+        ::setenv("TSURUGI_RDMA_HANDSHAKE_SOCKET", client_socket_path_.c_str(), 1);
         limestone::api::configuration conf{};
         conf.set_data_location(master_location);
         ds_ = std::make_unique<limestone::api::datastore_test>(conf);

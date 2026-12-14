@@ -38,9 +38,9 @@ protected:
     }
 
     static void clear_env() {
-        unsetenv("TSURUGI_REPLICATION_HANDSHAKE_SOCKET");
-        unsetenv("TSURUGI_REPLICATION_SERVICE_ID");
-        unsetenv("TSURUGI_REPLICATION_ENDPOINT");
+        unsetenv("TSURUGI_RDMA_HANDSHAKE_SOCKET");
+        unsetenv("TSURUGI_RDMA_SERVICE_ID");
+        unsetenv("TSURUGI_TCP_ENDPOINT");
         unsetenv("REPLICATION_RDMA_SLOTS");
     }
 
@@ -68,23 +68,23 @@ TEST_F(replication_config_loader_test, no_env_means_replication_disabled) {
 }
 
 TEST_F(replication_config_loader_test, endpoint_env_selects_tcp_mode) {
-    set_env("TSURUGI_REPLICATION_ENDPOINT", "tcp://localhost:12345");
+    set_env("TSURUGI_TCP_ENDPOINT", "tcp://localhost:12345");
     auto result = load_replication_config_from_environment();
     EXPECT_TRUE(result.ok);
     EXPECT_EQ(result.config.mode(), replication_mode::tcp);
 }
 
 TEST_F(replication_config_loader_test, malformed_service_id_env_is_rejected) {
-    set_env("TSURUGI_REPLICATION_HANDSHAKE_SOCKET", "/tmp/hs.sock");
-    set_env("TSURUGI_REPLICATION_SERVICE_ID", "abc");
+    set_env("TSURUGI_RDMA_HANDSHAKE_SOCKET", "/tmp/hs.sock");
+    set_env("TSURUGI_RDMA_SERVICE_ID", "abc");
     auto result = load_replication_config_from_environment();
     EXPECT_FALSE(result.ok);
-    EXPECT_NE(result.error_message.find("TSURUGI_REPLICATION_SERVICE_ID"), std::string::npos);
+    EXPECT_NE(result.error_message.find("TSURUGI_RDMA_SERVICE_ID"), std::string::npos);
     EXPECT_EQ(result.config.mode(), replication_mode::none);
 }
 
 TEST_F(replication_config_loader_test, datastore_construction_fails_on_invalid_config) {
-    set_env("TSURUGI_REPLICATION_SERVICE_ID", "100");
+    set_env("TSURUGI_RDMA_SERVICE_ID", "100");
     auto conf = make_conf();
     EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception);
 }
@@ -94,7 +94,7 @@ TEST_F(replication_config_loader_test, datastore_construction_fails_on_invalid_c
 // startup error. The check does not depend on the build configuration
 // (ENABLE_RDMA ON/OFF).
 TEST_F(replication_config_loader_test, datastore_construction_fails_in_tcp_mode_with_slots) {
-    set_env("TSURUGI_REPLICATION_ENDPOINT", "tcp://localhost:12345");
+    set_env("TSURUGI_TCP_ENDPOINT", "tcp://localhost:12345");
     set_env("REPLICATION_RDMA_SLOTS", "128");
     auto conf = make_conf();
     EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception);
@@ -103,7 +103,7 @@ TEST_F(replication_config_loader_test, datastore_construction_fails_in_tcp_mode_
 // The check is based on the presence of the env var, so an invalid value is
 // rejected at startup all the same (no silent start as pure TCP).
 TEST_F(replication_config_loader_test, datastore_construction_fails_in_tcp_mode_with_invalid_slots) {
-    set_env("TSURUGI_REPLICATION_ENDPOINT", "tcp://localhost:12345");
+    set_env("TSURUGI_TCP_ENDPOINT", "tcp://localhost:12345");
     set_env("REPLICATION_RDMA_SLOTS", "abc");
     auto conf = make_conf();
     EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception);
@@ -112,8 +112,8 @@ TEST_F(replication_config_loader_test, datastore_construction_fails_in_tcp_mode_
 #ifdef LIMESTONE_ENABLE_RDMA
 
 TEST_F(replication_config_loader_test, socket_and_service_id_env_select_rdma_mode) {
-    set_env("TSURUGI_REPLICATION_HANDSHAKE_SOCKET", "/tmp/hs.sock");
-    set_env("TSURUGI_REPLICATION_SERVICE_ID", "100");
+    set_env("TSURUGI_RDMA_HANDSHAKE_SOCKET", "/tmp/hs.sock");
+    set_env("TSURUGI_RDMA_SERVICE_ID", "100");
     auto result = load_replication_config_from_environment();
     EXPECT_TRUE(result.ok);
     EXPECT_EQ(result.config.mode(), replication_mode::rdma);
@@ -122,23 +122,23 @@ TEST_F(replication_config_loader_test, socket_and_service_id_env_select_rdma_mod
 }
 
 TEST_F(replication_config_loader_test, datastore_construction_fails_in_rdma_mode_without_slots) {
-    set_env("TSURUGI_REPLICATION_HANDSHAKE_SOCKET", "/tmp/hs.sock");
-    set_env("TSURUGI_REPLICATION_SERVICE_ID", "100");
+    set_env("TSURUGI_RDMA_HANDSHAKE_SOCKET", "/tmp/hs.sock");
+    set_env("TSURUGI_RDMA_SERVICE_ID", "100");
     auto conf = make_conf();
     EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception);
 }
 
 TEST_F(replication_config_loader_test, datastore_construction_fails_on_invalid_slots_in_rdma_mode) {
-    set_env("TSURUGI_REPLICATION_HANDSHAKE_SOCKET", "/tmp/hs.sock");
-    set_env("TSURUGI_REPLICATION_SERVICE_ID", "100");
+    set_env("TSURUGI_RDMA_HANDSHAKE_SOCKET", "/tmp/hs.sock");
+    set_env("TSURUGI_RDMA_SERVICE_ID", "100");
     set_env("REPLICATION_RDMA_SLOTS", "abc");
     auto conf = make_conf();
     EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception);
 }
 
 TEST_F(replication_config_loader_test, datastore_construction_succeeds_in_rdma_mode_with_slots) {
-    set_env("TSURUGI_REPLICATION_HANDSHAKE_SOCKET", "/tmp/hs.sock");
-    set_env("TSURUGI_REPLICATION_SERVICE_ID", "100");
+    set_env("TSURUGI_RDMA_HANDSHAKE_SOCKET", "/tmp/hs.sock");
+    set_env("TSURUGI_RDMA_SERVICE_ID", "100");
     set_env("REPLICATION_RDMA_SLOTS", "4");
     auto conf = make_conf();
     EXPECT_NO_THROW(limestone::api::datastore_test ds{conf});
@@ -147,16 +147,16 @@ TEST_F(replication_config_loader_test, datastore_construction_succeeds_in_rdma_m
 #else // LIMESTONE_ENABLE_RDMA
 
 TEST_F(replication_config_loader_test, rdma_env_is_rejected_without_rdma_build) {
-    set_env("TSURUGI_REPLICATION_HANDSHAKE_SOCKET", "/tmp/hs.sock");
-    set_env("TSURUGI_REPLICATION_SERVICE_ID", "100");
+    set_env("TSURUGI_RDMA_HANDSHAKE_SOCKET", "/tmp/hs.sock");
+    set_env("TSURUGI_RDMA_SERVICE_ID", "100");
     auto result = load_replication_config_from_environment();
     EXPECT_FALSE(result.ok);
     EXPECT_NE(result.error_message.find("ENABLE_RDMA=OFF"), std::string::npos);
 }
 
 TEST_F(replication_config_loader_test, datastore_construction_fails_without_rdma_build) {
-    set_env("TSURUGI_REPLICATION_HANDSHAKE_SOCKET", "/tmp/hs.sock");
-    set_env("TSURUGI_REPLICATION_SERVICE_ID", "100");
+    set_env("TSURUGI_RDMA_HANDSHAKE_SOCKET", "/tmp/hs.sock");
+    set_env("TSURUGI_RDMA_SERVICE_ID", "100");
     set_env("REPLICATION_RDMA_SLOTS", "4");
     auto conf = make_conf();
     EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception);

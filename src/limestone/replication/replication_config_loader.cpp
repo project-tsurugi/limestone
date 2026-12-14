@@ -24,9 +24,9 @@ namespace limestone::replication {
 
 namespace {
 
-constexpr char const* handshake_socket_env_name = "TSURUGI_REPLICATION_HANDSHAKE_SOCKET";
-constexpr char const* service_id_env_name = "TSURUGI_REPLICATION_SERVICE_ID";
-constexpr char const* endpoint_env_name = "TSURUGI_REPLICATION_ENDPOINT";
+constexpr char const* handshake_socket_env_name = "TSURUGI_RDMA_HANDSHAKE_SOCKET";
+constexpr char const* service_id_env_name = "TSURUGI_RDMA_SERVICE_ID";
+constexpr char const* endpoint_env_name = "TSURUGI_TCP_ENDPOINT";
 
 replication_config_parse_result fail(std::string message) {
     return {false, std::move(message), replication_config{}};

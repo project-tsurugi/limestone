@@ -73,8 +73,8 @@ struct replication_config_parse_result {
 /**
  * @brief Builds a replication_config from the environment variables.
  *
- * Reads TSURUGI_REPLICATION_HANDSHAKE_SOCKET, TSURUGI_REPLICATION_SERVICE_ID
- * and TSURUGI_REPLICATION_ENDPOINT, then delegates the validation to
+ * Reads TSURUGI_RDMA_HANDSHAKE_SOCKET, TSURUGI_RDMA_SERVICE_ID
+ * and TSURUGI_TCP_ENDPOINT, then delegates the validation to
  * make_replication_config().
  *
  * @return Result carrying the built configuration or the failure reason.
