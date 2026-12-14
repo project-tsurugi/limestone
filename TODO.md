@@ -79,7 +79,7 @@
       既定値 (なし → 1) が変わる。「RDMA では必須」「TCP では設定の誤り」の検査は、モードの環境変数に
       役目が移るので外す。
       完了の条件: 値の検査のテスト (既定値、範囲、不正な値)。旧名の grep が 0 件。
-- [ ] R9-5 文書 (docs/) と、tgreplica の使い方の表示を、新しい名前とモードに合わせる。
+- [x] R9-5 文書 (docs/) と、tgreplica の使い方の表示を、新しい名前とモードに合わせる。
 - [ ] R9-6 節目: フルスイート (build/、build-rdma/)。clang-tidy (CI 相当のスクリプト)。コメントの英訳。PR。
 
 メモ: REPLICATION_ASYNC_SESSION_CLOSE と REPLICATION_ASYNC_GROUP_COMMIT は、名前を変えない。

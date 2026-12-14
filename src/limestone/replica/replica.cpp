@@ -35,8 +35,12 @@ namespace {
 
 void show_usage(const std::string& program_name) {
     std::cerr << "Usage: " << program_name << " <logdir>" << std::endl;
-    std::cerr << "Note: The environment variable TSURUGI_TCP_ENDPOINT must be set with the endpoint URL." << std::endl;
+    std::cerr << "Note: The environment variable TSURUGI_LOG_TRANSFER_MODE must be set to replication-tcp or" << std::endl;
+    std::cerr << "      replication-rdma." << std::endl;
+    std::cerr << "      replication-tcp: TSURUGI_TCP_ENDPOINT must be set with the endpoint URL to listen on." << std::endl;
     std::cerr << "      For example: tcp://localhost:1234" << std::endl;
+    std::cerr << "      replication-rdma: TSURUGI_RDMA_HANDSHAKE_SOCKET must be set with the socket path of the" << std::endl;
+    std::cerr << "      handshake daemon, and TSURUGI_RDMA_SERVICE_ID with the service_id shared with the master." << std::endl;
     std::cerr << "      The sort at startup can be configured with LIMESTONE_SORT_THREADS," << std::endl;
     std::cerr << "      LIMESTONE_SORT_ARENA_SIZE_MB, LIMESTONE_SORT_WORK_DIR and LIMESTONE_SORT_MERGE_FANIN."
               << std::endl;
