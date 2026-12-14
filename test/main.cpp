@@ -74,7 +74,25 @@ bool lists_tests_only(int argc, char** argv) {
 } // namespace
 #endif // LIMESTONE_ENABLE_RDMA
 
+namespace {
+
+// Removes the environment variables of the settings of the exchange with other servers from this process.
+// If the shell running the tests sets them, the datastores of the tests that do not replace the settings work with
+// those values (they fail to start on an invalid mode, or try to replicate). The child processes inherit them too.
+// This keeps the results of the tests from depending on the environment the tests run in
+void unset_log_transfer_environment_variables() {
+    for (char const* name : {"TSURUGI_LOG_TRANSFER_MODE", "TSURUGI_RDMA_HANDSHAKE_SOCKET", "TSURUGI_RDMA_SERVICE_ID",
+                             "TSURUGI_RDMA_REPLICATION_BUFFER_SIZE_MB", "TSURUGI_TCP_ENDPOINT",
+                             "REPLICATION_ASYNC_SESSION_CLOSE", "REPLICATION_ASYNC_GROUP_COMMIT"}) {
+        unsetenv(name);
+    }
+}
+
+} // namespace
+
 int main(int argc, char **argv) {
+    // This is done before any other thread starts (unsetenv races with the getenv of other threads)
+    unset_log_transfer_environment_variables();
     google::InitGoogleLogging("limestone tests");
     FLAGS_logtostderr = true;
 #ifdef LIMESTONE_ENABLE_RDMA
