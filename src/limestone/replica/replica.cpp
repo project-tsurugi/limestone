@@ -22,6 +22,8 @@
 #include <limestone/api/configuration.h>
 #include <limestone/api/limestone_exception.h>
 #include <replication/replication_config_loader.h>
+#include "log_transfer_environment.h"
+#include "log_transfer_mode.h"
 #include "compaction_config_loader.h"
 #include "replication/sort_config_loader.h"
 #include "replication/replication_endpoint.h"
@@ -33,8 +35,12 @@ namespace {
 
 void show_usage(const std::string& program_name) {
     std::cerr << "Usage: " << program_name << " <logdir>" << std::endl;
-    std::cerr << "Note: The environment variable TSURUGI_REPLICATION_ENDPOINT must be set with the endpoint URL." << std::endl;
+    std::cerr << "Note: The environment variable TSURUGI_LOG_TRANSFER_MODE must be set to replication-tcp or" << std::endl;
+    std::cerr << "      replication-rdma." << std::endl;
+    std::cerr << "      replication-tcp: TSURUGI_TCP_ENDPOINT must be set with the endpoint URL to listen on." << std::endl;
     std::cerr << "      For example: tcp://localhost:1234" << std::endl;
+    std::cerr << "      replication-rdma: TSURUGI_RDMA_HANDSHAKE_SOCKET must be set with the socket path of the" << std::endl;
+    std::cerr << "      handshake daemon, and TSURUGI_RDMA_SERVICE_ID with the service_id shared with the master." << std::endl;
     std::cerr << "      The sort at startup can be configured with LIMESTONE_SORT_THREADS," << std::endl;
     std::cerr << "      LIMESTONE_SORT_ARENA_SIZE_MB, LIMESTONE_SORT_WORK_DIR and LIMESTONE_SORT_MERGE_FANIN."
               << std::endl;
@@ -91,7 +97,30 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    auto const config_result = limestone::replication::load_replication_config_from_environment();
+    limestone::internal::log_transfer_environment const environment =
+        limestone::internal::read_log_transfer_environment();
+    limestone::internal::log_transfer_mode_parse_result const mode_result =
+        limestone::internal::parse_log_transfer_mode(environment.log_transfer_mode);
+    if (!mode_result.ok) {
+        std::cerr << "Error: invalid log transfer mode: " << mode_result.error_message << std::endl;
+        show_usage(program_name);
+        return 1;
+    }
+    // tgreplica accepts only the two replication modes. The mode not being set is also a misconfiguration
+    if (mode_result.mode == limestone::internal::log_transfer_mode::none) {
+        std::cerr << "Error: TSURUGI_LOG_TRANSFER_MODE environment variable is not set." << std::endl;
+        show_usage(program_name);
+        return 1;
+    }
+    if (mode_result.mode != limestone::internal::log_transfer_mode::replication_tcp
+        && mode_result.mode != limestone::internal::log_transfer_mode::replication_rdma) {
+        std::cerr << "Error: TSURUGI_LOG_TRANSFER_MODE must be replication-tcp or replication-rdma: "
+                  << mode_result.mode << std::endl;
+        show_usage(program_name);
+        return 1;
+    }
+    auto const config_result = limestone::replication::load_replication_config_from_environment(
+        environment, mode_result.mode);
     if (!config_result.ok) {
         std::cerr << "Error: invalid replication configuration: " << config_result.error_message
                   << std::endl;
@@ -144,15 +173,9 @@ int main(int argc, char* argv[]) {
             std::this_thread::sleep_for(std::chrono::seconds(60));
         }
     }
-    if (config.mode() == limestone::replication::replication_mode::none) {
-        std::cerr << "Error: TSURUGI_REPLICATION_ENDPOINT environment variable is not set." << std::endl;
-        show_usage(program_name);
-        return 1;
-    }
-
-    limestone::replication::replication_endpoint endpoint{};
+    limestone::replication::replication_endpoint endpoint{environment.tcp_endpoint};
     if (!endpoint.is_valid()) {
-        std::cerr << "Error: Invalid endpoint specified in TSURUGI_REPLICATION_ENDPOINT." << std::endl;
+        std::cerr << "Error: Invalid endpoint specified in TSURUGI_TCP_ENDPOINT." << std::endl;
         show_usage(program_name);
         return 1;
     }

@@ -126,6 +126,18 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
         impl_->set_instance_id(conf.get_instance_id());
         impl_->set_db_name(conf.get_db_name());
         impl_->set_pid(::getpid());
+        internal::log_transfer_mode_parse_result const& mode_result = impl_->get_log_transfer_mode_result();
+        if (!mode_result.ok) {
+            std::string err_msg = "invalid log transfer mode: " + mode_result.error_message;
+            LOG_LP(ERROR) << err_msg;
+            throw limestone_exception(exception_type::initialization_failure, err_msg);
+        }
+        // Temporary: the startup in this mode fails until the startup of the remote recovery is implemented
+        if (mode_result.mode == internal::log_transfer_mode::remote_recovery_rdma) {
+            std::string err_msg = "the log transfer mode remote-recovery-rdma is not supported yet";
+            LOG_LP(ERROR) << err_msg;
+            throw limestone_exception(exception_type::initialization_failure, err_msg);
+        }
         auto const& repl_result = impl_->get_replication_config_result();
         if (!repl_result.ok) {
             std::string err_msg = "invalid replication configuration: " + repl_result.error_message;
@@ -133,23 +145,9 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
             throw limestone_exception(exception_type::initialization_failure, err_msg);
         }
         if (repl_result.config.mode() == replication::replication_mode::rdma
-            && !impl_->rdma_slot_count().has_value()) {
-            std::string err_msg =
-                "REPLICATION_RDMA_SLOTS must be set to a valid slot count in RDMA replication mode";
-            LOG_LP(ERROR) << err_msg;
-            throw limestone_exception(exception_type::initialization_failure, err_msg);
-        }
-        // The hybrid configuration (TCP control channel with RDMA data channels)
-        // is not provided as a product, so REPLICATION_RDMA_SLOTS set in TCP mode
-        // is rejected at startup as a misconfiguration (pure TCP or pure RDMA only).
-        // The check uses the presence of the env var, not the parsed value: an
-        // invalid value ("0", "abc", ...) is just as much a misconfiguration and
-        // must not silently start as pure TCP.
-        if (repl_result.config.mode() == replication::replication_mode::tcp
-            && std::getenv("REPLICATION_RDMA_SLOTS") != nullptr) {
-            std::string err_msg =
-                "REPLICATION_RDMA_SLOTS must not be set in TCP replication mode; "
-                "the hybrid configuration (TCP control channel with RDMA data channels) is not supported";
+            && !impl_->get_rdma_replication_buffer_size_result().ok) {
+            std::string err_msg = "invalid RDMA replication buffer size: "
+                + impl_->get_rdma_replication_buffer_size_result().error_message;
             LOG_LP(ERROR) << err_msg;
             throw limestone_exception(exception_type::initialization_failure, err_msg);
         }
@@ -766,12 +764,14 @@ log_channel& datastore::create_channel() {
         return std::unique_ptr<log_channel>(new log_channel(location_, assigned_id, *this));
     });
 
+    // In TCP replication mode a TCP connection to the replica is created for each log channel. This runs before
+    // ready(), so the connection with the replica is not established yet. Whether to create the connection is
+    // decided by the settings (TCP replication mode with a valid endpoint).
     // In RDMA mode the per-channel TCP socket is unnecessary: log_channel
     // registration on the replica side is done by the TCP-less establishment
     // (establish_rdma_session), and replication data and ACKs both flow over
-    // RDMA. Skip opening a connector to avoid leaving an idle TCP session per
-    // log channel.
-    if (impl_->has_replica() && impl_->is_master() && ! impl_->is_rdma_enabled()) {
+    // RDMA.
+    if (impl_->has_tcp_replication_endpoint() && impl_->is_master()) {
         auto connector = impl_->create_log_channel_connector(*this, id);
         if (connector) {
             channel.get_impl()->set_replica_connector(std::move(connector));

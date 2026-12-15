@@ -60,8 +60,8 @@ namespace limestone::api {
 datastore_impl::datastore_impl()
     : backup_counter_(0)
     , replica_exists_(false)
-    , async_session_close_enabled_(std::getenv("REPLICATION_ASYNC_SESSION_CLOSE") != nullptr)
-    , async_group_commit_enabled_(std::getenv("REPLICATION_ASYNC_GROUP_COMMIT") != nullptr)
+    , async_session_close_enabled_(log_transfer_environment_.async_session_close.has_value())
+    , async_group_commit_enabled_(log_transfer_environment_.async_group_commit.has_value())
     , rdma_slot_count_(std::nullopt)
     , migration_info_(std::nullopt)
 {
@@ -71,10 +71,11 @@ datastore_impl::datastore_impl()
                  << (async_group_commit_enabled_ ? "enabled" : "disabled");
     initialize_rdma_slots();
 
-    bool has_replica = replication_endpoint_.is_valid();
-    replica_exists_.store(has_replica, std::memory_order_release);
-    LOG_LP(INFO) << "Replica " << (has_replica ? "enabled" : "disabled")
+    // The mark of the existence of the replica (replica_exists_) stays false here. In every mode it is set to true
+    // when the connection with the replica is established
+    LOG_LP(INFO) << "TCP replication endpoint " << (has_tcp_replication_endpoint() ? "enabled" : "disabled")
                     << "; endpoint valid: " << replication_endpoint_.is_valid();
+    LOG_LP(INFO) << "Log transfer mode: " << log_transfer_mode_result_.mode;
     LOG_LP(INFO) << "Replication mode: " << replication_config_result_.config.mode();
     
     // Generate HMAC secret key for BLOB reference tag generation
@@ -144,6 +145,11 @@ void datastore_impl::set_current_compacted_file_name(std::optional<std::string> 
 
 limestone::internal::file_operations& datastore_impl::file_ops() const noexcept {
     return *file_ops_;
+}
+
+void datastore_impl::set_log_transfer_environment_for_test(
+    limestone::internal::log_transfer_environment const* environment) noexcept {
+    log_transfer_environment_for_test_ = environment;
 }
 
 void datastore_impl::set_file_operations_for_test(limestone::internal::file_operations* ops) noexcept {
@@ -334,6 +340,11 @@ bool datastore_impl::has_replica() const noexcept {
     return exists;
 }
 
+bool datastore_impl::has_tcp_replication_endpoint() const noexcept {
+    // replication_endpoint_ is given the value of the endpoint only in TCP replication mode
+    return replication_endpoint_.is_valid();
+}
+
 // Disables the replica.
 void datastore_impl::disable_replica() noexcept {
     replica_exists_.store(false, std::memory_order_release);
@@ -384,6 +395,10 @@ bool datastore_impl::send_session_begin() {
     return true;
 }
 
+void datastore_impl::set_replica_exists_for_test() noexcept {
+    replica_exists_.store(true, std::memory_order_release);
+}
+
 // Method to open the control channel
 bool datastore_impl::open_control_channel() {
     TRACE_START;
@@ -400,6 +415,7 @@ bool datastore_impl::open_control_channel() {
         return false;
     }
 
+    replica_exists_.store(true, std::memory_order_release);
     LOG_LP(INFO) << "Control channel successfully opened to " << replication_endpoint_.host()
                  << ":" << replication_endpoint_.port();
     TRACE_END;
@@ -539,6 +555,11 @@ bool datastore_impl::is_replication_configured() const noexcept {
     return replication_config_result_.config.mode() != replication_mode::none;
 }
 
+internal::log_transfer_mode_parse_result const&
+datastore_impl::get_log_transfer_mode_result() const noexcept {
+    return log_transfer_mode_result_;
+}
+
 replication::replication_config_parse_result const&
 datastore_impl::get_replication_config_result() const noexcept {
     return replication_config_result_;
@@ -551,8 +572,8 @@ std::shared_ptr<replica_connector> datastore_impl::get_control_channel() const n
 
 std::unique_ptr<replication::replica_connector> datastore_impl::create_log_channel_connector(datastore& ds, std::uint64_t channel_id) {
     TRACE_START;
-    if (!replica_exists_.load(std::memory_order_acquire)) {
-        TRACE_END << "No replica exists, cannot create log channel connector.";
+    if (!has_tcp_replication_endpoint()) {
+        TRACE_END << "No TCP replication endpoint, cannot create log channel connector.";
         return nullptr;
     }
     if (log_channel_connector_factory_for_test_) {
@@ -694,62 +715,23 @@ std::optional<std::int32_t> datastore_impl::rdma_slot_count() const noexcept {
 }
 
 void datastore_impl::initialize_rdma_slots() {
-    const char* env_val = std::getenv("REPLICATION_RDMA_SLOTS");
-    if (env_val == nullptr) {
-        LOG_LP(INFO) << "REPLICATION_RDMA_SLOTS: not set; RDMA replication disabled";
+    // The size of the send buffer is referred to only in RDMA replication mode
+    if (replication_config_result_.config.mode() != replication_mode::rdma) {
         return;
     }
+    rdma_replication_buffer_size_result_ = replication::parse_rdma_replication_buffer_size_mb(
+        log_transfer_environment_.rdma_replication_buffer_size_mb);
+    if (!rdma_replication_buffer_size_result_.ok) {
+        LOG_LP(ERROR) << "Invalid RDMA replication buffer size: " << rdma_replication_buffer_size_result_.error_message;
+        return;
+    }
+    rdma_slot_count_ = static_cast<std::int32_t>(rdma_replication_buffer_size_result_.slot_count);
+    LOG_LP(INFO) << "RDMA replication buffer: " << rdma_slot_count_.value() << " slots (4KB each)";
+}
 
-    bool all_whitespace = true;
-    std::string_view env_view{env_val};
-    for (char ch : env_view) {
-        if (std::isspace(static_cast<unsigned char>(ch)) == 0) {
-            all_whitespace = false;
-            break;
-        }
-    }
-    if (all_whitespace) {
-        LOG_LP(ERROR) << "Invalid REPLICATION_RDMA_SLOTS: whitespace only; RDMA replication disabled";
-        rdma_slot_count_ = std::nullopt;
-        return;
-    }
-
-    char* endptr = nullptr;
-    errno = 0;
-    std::int64_t parsed = std::strtoll(env_val, &endptr, 10);
-    // Check for range errors reported by strtoll
-    if (errno == ERANGE) {
-        LOG_LP(ERROR) << "Invalid REPLICATION_RDMA_SLOTS: out of range; "
-                      << "RDMA replication disabled";
-        rdma_slot_count_ = std::nullopt;
-        return;
-    }
-    // Check if no conversion was performed
-    if (endptr == env_val) {
-        LOG_LP(ERROR) << "Invalid REPLICATION_RDMA_SLOTS: non-numeric value; "
-                      << "RDMA replication disabled";
-        rdma_slot_count_ = std::nullopt;
-        return;
-    }
-    // Check for extra characters after the number
-    if (*endptr != '\0') {
-        LOG_LP(ERROR) << "Invalid REPLICATION_RDMA_SLOTS: trailing characters; "
-                      << "RDMA replication disabled";
-        rdma_slot_count_ = std::nullopt;
-        return;
-    }
-    // ERANGE only covers values outside strtoll's range; the RDMA slot count
-    // must also fit in the 32-bit protocol/configuration field.
-    if (parsed <= 0 || parsed > std::numeric_limits<std::int32_t>::max()) {
-        LOG_LP(ERROR) << "Invalid REPLICATION_RDMA_SLOTS: value must be 1..INT32_MAX; "
-                      << "RDMA replication disabled";
-        rdma_slot_count_ = std::nullopt;
-        return;
-    }
-
-    rdma_slot_count_ = static_cast<std::int32_t>(parsed);
-    LOG_LP(INFO) << "REPLICATION_RDMA_SLOTS: enabled with " << rdma_slot_count_.value()
-                 << " slots (4KB each)";
+const replication::rdma_replication_buffer_size_parse_result&
+datastore_impl::get_rdma_replication_buffer_size_result() const noexcept {
+    return rdma_replication_buffer_size_result_;
 }
 
 bool datastore_impl::establish_rdma_session() {
@@ -759,7 +741,7 @@ bool datastore_impl::establish_rdma_session() {
             << config.mode() << ".";
         return false;
     }
-    // This branch should be unreachable because RDMA mode requires REPLICATION_RDMA_SLOTS
+    // This branch should be unreachable because RDMA mode requires a valid buffer size
     // at startup, but kept for defense.
     if (!rdma_slot_count_.has_value() || rdma_slot_count_.value() <= 0) {
         LOG_LP(ERROR) << "RDMA slot count is not configured.";

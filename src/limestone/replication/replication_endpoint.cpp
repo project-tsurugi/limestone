@@ -23,18 +23,19 @@
 
 namespace limestone::replication {
 
-replication_endpoint::replication_endpoint() {
+replication_endpoint::replication_endpoint(std::optional<std::string> const& endpoint_text) {
     // Prepare default dummy sockaddr_in.
     std::memset(&sockaddr_, 0, sizeof(sockaddr_));
     sockaddr_.sin_family = AF_INET;
     sockaddr_.sin_port = 0;
     sockaddr_.sin_addr.s_addr = inet_addr("0.0.0.0");
 
-    // Retrieve the TSURUGI_REPLICATION_ENDPOINT environment variable.
-    const char* env_val = std::getenv("TSURUGI_REPLICATION_ENDPOINT");
-    if (env_val) {
+    // This class always interprets the value of TSURUGI_TCP_ENDPOINT without looking at the mode
+    // (TSURUGI_LOG_TRANSFER_MODE). Whether to use the interpreted result is decided by the user of the class
+    // according to the mode
+    if (endpoint_text.has_value()) {
         env_defined_ = true;
-        endpoint_is_valid_ = parse_endpoint(std::string(env_val));
+        endpoint_is_valid_ = parse_endpoint(*endpoint_text);
     }
 }
 
@@ -65,8 +66,20 @@ bool replication_endpoint::parse_endpoint(const std::string &endpoint_str) {
     if (!std::regex_match(endpoint_str, match, regex_pattern)) {
         return false;
     }
+    // The port number must be at most 65535. The number of digits is checked first because std::stoi throws on a
+    // value that does not fit in int
+    constexpr std::size_t max_port_digits = 5;
+    constexpr int max_port = 65535;
+    std::string const port_text = match[2].str();
+    if (port_text.size() > max_port_digits) {
+        return false;
+    }
+    int const port = std::stoi(port_text);
+    if (port > max_port) {
+        return false;
+    }
     host_ = match[1].str();
-    port_ = std::stoi(match[2].str());
+    port_ = port;
     protocol_ = replication_protocol::TCP;
     
     // Attempt to resolve host_ using getaddrinfo, regardless of whether it's a hostname or numeric IP.

@@ -31,6 +31,7 @@
 #include "test_root.h"
 
 #include "datastore_impl.h"
+#include "test_log_transfer_environment.h"
 #include "replication_test_helper.h"
 
 namespace limestone::testing {
@@ -44,6 +45,9 @@ using limestone::api::epoch_id_type;
  */
 class compaction_boundary_propagation_test : public ::testing::Test {
 protected:
+    // The copy of the values of the environment variables given to the datastore (instead of setenv)
+    limestone::testing::test_log_transfer_environment log_transfer_environment_{};
+
     static constexpr const char* base_location = "/tmp/compaction_boundary_propagation_test";
     static constexpr const char* master_location = "/tmp/compaction_boundary_propagation_test/master";
     static constexpr const char* replica_location = "/tmp/compaction_boundary_propagation_test/replica";
@@ -52,11 +56,11 @@ protected:
         boost::filesystem::remove_all(base_location);
         boost::filesystem::create_directories(master_location);
         boost::filesystem::create_directories(replica_location);
-        unsetenv("REPLICATION_RDMA_SLOTS");
 
         const std::uint16_t port = get_free_port();
-        setenv("TSURUGI_REPLICATION_ENDPOINT", ("tcp://127.0.0.1:" + std::to_string(port)).c_str(), 1);
-        limestone::replication::replication_endpoint endpoint{};
+        log_transfer_environment_.log_transfer_mode = "replication-tcp";
+        log_transfer_environment_.tcp_endpoint = "tcp://127.0.0.1:" + std::to_string(port);
+        limestone::replication::replication_endpoint endpoint{log_transfer_environment_.tcp_endpoint};
         server_.initialize(boost::filesystem::path(replica_location));
         ASSERT_TRUE(server_.start_listener(endpoint.get_sockaddr()));
         replica_thread_ = std::thread([this]() { server_.accept_loop(); });
@@ -74,7 +78,6 @@ protected:
             server_.shutdown();
             replica_thread_.join();
         }
-        unsetenv("TSURUGI_REPLICATION_ENDPOINT");
         boost::filesystem::remove_all(base_location);
     }
 

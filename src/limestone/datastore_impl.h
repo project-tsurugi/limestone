@@ -42,6 +42,8 @@
 #include "compaction_worker_launcher.h"
 #include "file_operations.h"
 #include "locator/locator_settings.h"
+#include "log_transfer_environment.h"
+#include "log_transfer_mode.h"
 #include "manifest.h"
 #include "replication/replica_connector.h"
 #include "replication/replication_endpoint.h"
@@ -126,6 +128,14 @@ public:
     /// @param ops the file_operations to use. It must be valid until the datastores using it are destroyed. nullptr
     ///        restores the default (real_file_operations)
     static void set_file_operations_for_test(limestone::internal::file_operations* ops) noexcept;
+
+    /// @brief replaces the copy of the values of the environment variables used by the datastores created after
+    ///        this call (test-only)
+    /// @param environment the copy to use. A datastore copies its content at its construction. It is read at each
+    ///        construction, so it must be valid until the replacement is removed. nullptr restores the default
+    ///        (reading the environment variables)
+    static void set_log_transfer_environment_for_test(
+        limestone::internal::log_transfer_environment const* environment) noexcept;
 
     /// @brief sets the settings of the sort other than the threads. The datastore sets the checked values at its
     ///        construction
@@ -227,10 +237,20 @@ public:
     void end_compaction() noexcept;
 
     // Returns true if a replica exists.
+    // In every mode it becomes true when the connection with the replica is established. It is false at the
+    // construction
     [[nodiscard]] bool has_replica() const noexcept;
+
+    // Returns true in TCP replication mode with a valid endpoint.
+    // It tells whether the settings are to create the connection. It differs from whether the replica is connected
+    // (has_replica())
+    [[nodiscard]] bool has_tcp_replication_endpoint() const noexcept;
 
     // Disables the replica.
     void disable_replica() noexcept;
+
+    // Makes the replica exist without establishing the connection with it (test-only)
+    void set_replica_exists_for_test() noexcept;
 
     // Method to open the control channel
     [[nodiscard]] bool open_control_channel();
@@ -254,6 +274,13 @@ public:
      * @return true if the loaded replication mode is not none, false otherwise.
      */
     [[nodiscard]] bool is_replication_configured() const noexcept;
+
+    /**
+     * @brief Returns the result of reading the environment variable of the mode (TSURUGI_LOG_TRANSFER_MODE).
+     * @return The mode read, or the reason of the failure.
+     */
+    [[nodiscard]] internal::log_transfer_mode_parse_result const&
+    get_log_transfer_mode_result() const noexcept;
 
     /**
      * @brief Returns the result of loading the replication configuration from
@@ -311,16 +338,25 @@ public:
     [[nodiscard]] bool is_async_group_commit_enabled() const noexcept;
 
     /**
-     * @brief Checks if RDMA is enabled via the REPLICATION_RDMA_SLOTS environment variable.
-     * @return true if RDMA is enabled.
+     * @brief Returns whether the mode is RDMA replication and the given size of the send buffer is valid.
+     * @return true if it is valid; false if the mode is not RDMA replication.
      */
     [[nodiscard]] bool is_rdma_enabled() const noexcept;
 
     /**
-     * @brief Returns the RDMA slot count specified by REPLICATION_RDMA_SLOTS.
-     * @return RDMA slot count if enabled; std::nullopt otherwise.
+     * @brief Returns the size of the send buffer of RDMA replication in the number of slots.
+     * @return The number of slots if is_rdma_enabled() is true; std::nullopt otherwise.
      */
     [[nodiscard]] std::optional<std::int32_t> rdma_slot_count() const noexcept;
+
+    /**
+     * @brief Returns the result of reading the given size of the send buffer
+     *        (TSURUGI_RDMA_REPLICATION_BUFFER_SIZE_MB).
+     * @return The result. If the mode is not RDMA replication the size is not read, so ok is false and the reason
+     *         is empty.
+     */
+    [[nodiscard]] const replication::rdma_replication_buffer_size_parse_result&
+    get_rdma_replication_buffer_size_result() const noexcept;
 
     /**
      * @brief Get RDMA sender instance if initialized.
@@ -716,12 +752,33 @@ private:
     // Guards log_channels_ and log_channel_id_ during registration.
     std::mutex mtx_channel_{};
 
-    // Replication endpoint to retrieve connection info
-    replication::replication_endpoint replication_endpoint_;
+    // The copy of the values of the environment variables. If a test has replaced it, its content is used. This is
+    // the only place that reads the environment variables.
+    // It is declared before the members below because it initializes them
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+    static inline limestone::internal::log_transfer_environment const* log_transfer_environment_for_test_ = nullptr;
+    limestone::internal::log_transfer_environment log_transfer_environment_{
+        log_transfer_environment_for_test_ != nullptr
+            ? *log_transfer_environment_for_test_
+            : limestone::internal::read_log_transfer_environment()};
+
+    // The given mode. It is declared before replication_endpoint_ and replication_config_result_ because it
+    // initializes them
+    internal::log_transfer_mode_parse_result log_transfer_mode_result_{
+        internal::parse_log_transfer_mode(log_transfer_environment_.log_transfer_mode)};
+
+    // Replication endpoint to retrieve connection info.
+    // The value of the endpoint is given only in TCP replication mode. replication_endpoint resolves the host name
+    // at its construction, so in the other modes the value is not interpreted even if it is set
+    replication::replication_endpoint replication_endpoint_{
+        log_transfer_mode_result_.mode == internal::log_transfer_mode::replication_tcp
+            ? log_transfer_environment_.tcp_endpoint
+            : std::nullopt};
 
     // Replication mode and RDMA handshake settings loaded from the environment
     replication::replication_config_parse_result replication_config_result_{
-        replication::load_replication_config_from_environment()};
+        replication::load_replication_config_from_environment(
+            log_transfer_environment_, log_transfer_mode_result_.mode)};
 
     // Environment variable flags
     bool async_session_close_enabled_;
@@ -748,9 +805,12 @@ private:
     void generate_hmac_secret_key();
 
     /**
-     * @brief initializes RDMA slot count from the REPLICATION_RDMA_SLOTS environment variable.
+     * @brief In RDMA replication mode, reads the given size of the send buffer and decides the number of slots.
      */
     void initialize_rdma_slots();
+
+    // The result of reading the given size of the send buffer. It is read only in RDMA replication mode
+    replication::rdma_replication_buffer_size_parse_result rdma_replication_buffer_size_result_{};
 
     // RDMA sender owned by master for RDMA replication path.
     std::unique_ptr<rdma_sender_base> rdma_sender_{};

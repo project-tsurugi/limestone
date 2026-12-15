@@ -54,10 +54,43 @@ class daemon_process {
 public:
     static constexpr std::chrono::milliseconds default_wait_timeout{5000};
 
+    /**
+     * @param args the arguments of the child process
+     * @param binary_path the executable of the child process
+     * @param extra_environment the environment variables set only for the child process, in the form
+     *        "NAME=VALUE". The environment of this process is not changed (setenv is not called). If this
+     *        process has a variable of the same name, the child process gets the value given here
+     */
     explicit daemon_process(std::vector<std::string> const& args,
-        std::string const& binary_path = RDMA_HANDSHAKED_BIN) {
-        ::setenv("GLOG_logtostderr", "1", 1);
-        ::setenv("GLOG_v", "30", 1);
+        std::string const& binary_path = RDMA_HANDSHAKED_BIN,
+        std::vector<std::string> const& extra_environment = {}) {
+        // The environment variables given to the child process. setenv cannot be called after fork, so they are
+        // built before fork
+        std::vector<std::string> environment_storage{"GLOG_logtostderr=1", "GLOG_v=30"};
+        for (auto const& entry : extra_environment) {
+            environment_storage.push_back(entry);
+        }
+        std::size_t const overriding_count = environment_storage.size();
+        for (char** inherited = environ; *inherited != nullptr; ++inherited) {
+            std::string entry{*inherited};
+            std::string const name_with_equal = entry.substr(0, entry.find('=') + 1);
+            bool overridden = false;
+            for (std::size_t i = 0; i < overriding_count; ++i) {
+                if (environment_storage[i].compare(0, name_with_equal.size(), name_with_equal) == 0) {
+                    overridden = true;
+                    break;
+                }
+            }
+            if (!overridden) {
+                environment_storage.push_back(std::move(entry));
+            }
+        }
+        std::vector<char*> envp;
+        envp.reserve(environment_storage.size() + 1);
+        for (auto& entry : environment_storage) {
+            envp.push_back(entry.data());
+        }
+        envp.push_back(nullptr);
 
         std::vector<std::string> argv_storage;
         argv_storage.reserve(args.size() + 1);
@@ -92,8 +125,8 @@ public:
             ::close(pipe_fds[0]);
             ::close(pipe_fds[1]);
 
-            ::execv(argv_storage.front().c_str(), argv.data());
-            ::perror("execv child binary");
+            ::execve(argv_storage.front().c_str(), argv.data(), envp.data());
+            ::perror("execve child binary");
             ::_exit(127);
         }
 

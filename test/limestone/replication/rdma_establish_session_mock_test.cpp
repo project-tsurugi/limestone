@@ -26,6 +26,7 @@
 #include <vector>
 
 #include <datastore_impl.h>
+#include "test_log_transfer_environment.h"
 #include <log_channel_impl.h>
 #include <rdma/handshake_client_base.h>
 #include <rdma/rdma_factory.h>
@@ -56,7 +57,8 @@ using limestone::replication::rdma_sender_base;
 using limestone::replication::replication_protocol_version;
 
 constexpr std::uint64_t service_id = 57U;
-constexpr std::uint32_t slot_count = 4U;
+// The number of slots for the send buffer of 1 MiB (the size given by the environment variable)
+constexpr std::uint32_t slot_count = 256U;
 
 // Arbitrary non-zero sentinels; nothing in the fake stack dereferences them.
 constexpr std::uint64_t fake_master_dma_address = 0xACC0FFEEULL;
@@ -231,21 +233,18 @@ public:
  */
 class rdma_establish_session_mock_test : public ::testing::Test {
 protected:
+    // The copy of the values of the environment variables given to the datastore (instead of setenv)
+    limestone::testing::test_log_transfer_environment log_transfer_environment_{};
+
     static constexpr char const* handshake_socket_path = "mock-handshake.sock";
 
     void SetUp() override {
         // The datastore_impl constructor loads the replication configuration from the
         // environment. The socket path is never opened; the connector is mocked.
-        ::setenv("TSURUGI_REPLICATION_HANDSHAKE_SOCKET", handshake_socket_path, 1);
-        ::setenv("TSURUGI_REPLICATION_SERVICE_ID", "57", 1);
-        ::setenv("REPLICATION_RDMA_SLOTS", "4", 1);
-        ::unsetenv("TSURUGI_REPLICATION_ENDPOINT");
-    }
-
-    void TearDown() override {
-        ::unsetenv("TSURUGI_REPLICATION_HANDSHAKE_SOCKET");
-        ::unsetenv("TSURUGI_REPLICATION_SERVICE_ID");
-        ::unsetenv("REPLICATION_RDMA_SLOTS");
+        log_transfer_environment_.rdma_handshake_socket = handshake_socket_path;
+        log_transfer_environment_.log_transfer_mode = "replication-rdma";
+        log_transfer_environment_.rdma_service_id = "57";
+        log_transfer_environment_.rdma_replication_buffer_size_mb = "1";
     }
 
     // Installs a factory that records its arguments into script_ and hands out a
@@ -326,8 +325,9 @@ protected:
 };
 
 TEST_F(rdma_establish_session_mock_test, establish_fails_when_replication_mode_is_not_rdma) {
-    ::unsetenv("TSURUGI_REPLICATION_HANDSHAKE_SOCKET");
-    ::unsetenv("TSURUGI_REPLICATION_SERVICE_ID");
+    log_transfer_environment_.rdma_handshake_socket.reset();
+    log_transfer_environment_.rdma_service_id.reset();
+    log_transfer_environment_.log_transfer_mode.reset();
     datastore_impl impl{};
     register_one_channel(impl);
     install_all(impl);
@@ -339,10 +339,10 @@ TEST_F(rdma_establish_session_mock_test, establish_fails_when_replication_mode_i
     expect_rolled_back(impl);
 }
 
-TEST_F(rdma_establish_session_mock_test, establish_fails_when_slot_count_is_not_configured) {
-    // The RDMA mode is decided by the handshake settings alone, so dropping only the
-    // slot count reaches the defensive guard behind the mode check.
-    ::unsetenv("REPLICATION_RDMA_SLOTS");
+TEST_F(rdma_establish_session_mock_test, establish_fails_when_buffer_size_is_invalid) {
+    // The RDMA mode is decided by the log transfer mode alone, so an invalid buffer
+    // size alone reaches the defensive guard behind the mode check.
+    log_transfer_environment_.rdma_replication_buffer_size_mb = "abc";
     datastore_impl impl{};
     register_one_channel(impl);
     install_all(impl);

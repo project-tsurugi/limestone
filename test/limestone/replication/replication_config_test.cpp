@@ -22,7 +22,9 @@
 
 namespace limestone::testing {
 
+using limestone::internal::log_transfer_mode;
 using limestone::replication::make_replication_config;
+using limestone::replication::parse_rdma_replication_buffer_size_mb;
 using limestone::replication::parse_service_id;
 using limestone::replication::replication_config;
 using limestone::replication::replication_config_input;
@@ -81,8 +83,32 @@ TEST_F(replication_config_test, empty_input_disables_replication) {
     EXPECT_EQ(result.config.mode(), replication_mode::none);
 }
 
-TEST_F(replication_config_test, endpoint_selects_tcp_mode) {
+// When the mode is none, the connection settings are not referred to even if they are given
+TEST_F(replication_config_test, mode_none_ignores_connection_settings) {
     replication_config_input input{};
+    input.handshake_socket = "/tmp/hs.sock";
+    input.service_id = 0;
+    input.endpoint_defined = true;
+    auto result = make_replication_config(input);
+    EXPECT_TRUE(result.ok);
+    EXPECT_EQ(result.config.mode(), replication_mode::none);
+}
+
+// The remote recovery is not a replication. The connection settings are not referred to here
+TEST_F(replication_config_test, mode_remote_recovery_disables_replication) {
+    replication_config_input input{};
+    input.mode = log_transfer_mode::remote_recovery_rdma;
+    input.handshake_socket = "";
+    input.service_id = 0;
+    input.endpoint_defined = true;
+    auto result = make_replication_config(input);
+    EXPECT_TRUE(result.ok);
+    EXPECT_EQ(result.config.mode(), replication_mode::none);
+}
+
+TEST_F(replication_config_test, mode_replication_tcp_selects_tcp_mode) {
+    replication_config_input input{};
+    input.mode = log_transfer_mode::replication_tcp;
     input.endpoint_defined = true;
     auto result = make_replication_config(input);
     EXPECT_TRUE(result.ok);
@@ -91,39 +117,34 @@ TEST_F(replication_config_test, endpoint_selects_tcp_mode) {
     EXPECT_EQ(result.config.service_id(), 0U);
 }
 
-TEST_F(replication_config_test, socket_and_endpoint_together_are_ambiguous) {
+TEST_F(replication_config_test, tcp_mode_requires_endpoint) {
     replication_config_input input{};
-    input.handshake_socket = "/tmp/hs.sock";
-    input.service_id = 100;
-    input.endpoint_defined = true;
+    input.mode = log_transfer_mode::replication_tcp;
     auto result = make_replication_config(input);
     EXPECT_FALSE(result.ok);
-    EXPECT_NE(result.error_message.find("ambiguous"), std::string::npos);
+    EXPECT_NE(result.error_message.find("TCP endpoint"), std::string::npos);
     EXPECT_EQ(result.config.mode(), replication_mode::none);
 }
 
-TEST_F(replication_config_test, service_id_without_socket_is_rejected) {
+// In tcp mode the RDMA connection settings are not referred to (an invalid value does not cause a failure)
+TEST_F(replication_config_test, tcp_mode_ignores_rdma_settings) {
     replication_config_input input{};
-    input.service_id = 100;
-    auto result = make_replication_config(input);
-    EXPECT_FALSE(result.ok);
-    EXPECT_NE(result.error_message.find("incomplete"), std::string::npos);
-    EXPECT_EQ(result.config.mode(), replication_mode::none);
-}
-
-TEST_F(replication_config_test, service_id_with_endpoint_but_without_socket_is_rejected) {
-    replication_config_input input{};
-    input.service_id = 100;
+    input.mode = log_transfer_mode::replication_tcp;
+    input.handshake_socket = "";
+    input.service_id = 0;
     input.endpoint_defined = true;
     auto result = make_replication_config(input);
-    EXPECT_FALSE(result.ok);
-    EXPECT_EQ(result.config.mode(), replication_mode::none);
+    EXPECT_TRUE(result.ok);
+    EXPECT_EQ(result.config.mode(), replication_mode::tcp);
+    EXPECT_TRUE(result.config.handshake_socket_path().empty());
+    EXPECT_EQ(result.config.service_id(), 0U);
 }
 
 #ifdef LIMESTONE_ENABLE_RDMA
 
-TEST_F(replication_config_test, socket_and_service_id_select_rdma_mode) {
+TEST_F(replication_config_test, mode_replication_rdma_selects_rdma_mode) {
     replication_config_input input{};
+    input.mode = log_transfer_mode::replication_rdma;
     input.handshake_socket = "/tmp/hs.sock";
     input.service_id = 100;
     auto result = make_replication_config(input);
@@ -134,8 +155,31 @@ TEST_F(replication_config_test, socket_and_service_id_select_rdma_mode) {
     EXPECT_EQ(result.config.service_id(), 100U);
 }
 
+// In rdma mode the TCP connection settings are not referred to
+TEST_F(replication_config_test, rdma_mode_ignores_endpoint) {
+    replication_config_input input{};
+    input.mode = log_transfer_mode::replication_rdma;
+    input.handshake_socket = "/tmp/hs.sock";
+    input.service_id = 100;
+    input.endpoint_defined = true;
+    auto result = make_replication_config(input);
+    EXPECT_TRUE(result.ok);
+    EXPECT_EQ(result.config.mode(), replication_mode::rdma);
+}
+
+TEST_F(replication_config_test, rdma_mode_requires_handshake_socket) {
+    replication_config_input input{};
+    input.mode = log_transfer_mode::replication_rdma;
+    input.service_id = 100;
+    auto result = make_replication_config(input);
+    EXPECT_FALSE(result.ok);
+    EXPECT_NE(result.error_message.find("handshake socket"), std::string::npos);
+    EXPECT_EQ(result.config.mode(), replication_mode::none);
+}
+
 TEST_F(replication_config_test, rdma_mode_requires_service_id) {
     replication_config_input input{};
+    input.mode = log_transfer_mode::replication_rdma;
     input.handshake_socket = "/tmp/hs.sock";
     auto result = make_replication_config(input);
     EXPECT_FALSE(result.ok);
@@ -145,6 +189,7 @@ TEST_F(replication_config_test, rdma_mode_requires_service_id) {
 
 TEST_F(replication_config_test, empty_socket_path_is_rejected) {
     replication_config_input input{};
+    input.mode = log_transfer_mode::replication_rdma;
     input.handshake_socket = "";
     input.service_id = 100;
     auto result = make_replication_config(input);
@@ -155,6 +200,7 @@ TEST_F(replication_config_test, empty_socket_path_is_rejected) {
 TEST_F(replication_config_test, reserved_service_ids_are_rejected) {
     for (std::uint64_t value : {std::uint64_t{0}, std::numeric_limits<std::uint64_t>::max()}) {
         replication_config_input input{};
+        input.mode = log_transfer_mode::replication_rdma;
         input.handshake_socket = "/tmp/hs.sock";
         input.service_id = value;
         auto result = make_replication_config(input);
@@ -166,6 +212,7 @@ TEST_F(replication_config_test, reserved_service_ids_are_rejected) {
 TEST_F(replication_config_test, boundary_service_ids_are_accepted) {
     for (std::uint64_t value : {std::uint64_t{1}, std::numeric_limits<std::uint64_t>::max() - 1}) {
         replication_config_input input{};
+        input.mode = log_transfer_mode::replication_rdma;
         input.handshake_socket = "/tmp/hs.sock";
         input.service_id = value;
         auto result = make_replication_config(input);
@@ -178,6 +225,7 @@ TEST_F(replication_config_test, boundary_service_ids_are_accepted) {
 
 TEST_F(replication_config_test, rdma_mode_is_rejected_without_rdma_build) {
     replication_config_input input{};
+    input.mode = log_transfer_mode::replication_rdma;
     input.handshake_socket = "/tmp/hs.sock";
     input.service_id = 100;
     auto result = make_replication_config(input);
@@ -187,6 +235,46 @@ TEST_F(replication_config_test, rdma_mode_is_rejected_without_rdma_build) {
 }
 
 #endif // LIMESTONE_ENABLE_RDMA
+
+// --- parse_rdma_replication_buffer_size_mb ---
+
+// When the size is not given, it is the default of 1 MiB (256 slots)
+TEST_F(replication_config_test, buffer_size_default_is_1_mib) {
+    auto result = parse_rdma_replication_buffer_size_mb(std::nullopt);
+    EXPECT_TRUE(result.ok);
+    EXPECT_TRUE(result.error_message.empty());
+    EXPECT_EQ(result.slot_count, 256U);
+}
+
+// The size given in MiB is converted into the number of slots (4 KiB each)
+TEST_F(replication_config_test, buffer_size_is_converted_to_slots) {
+    EXPECT_EQ(parse_rdma_replication_buffer_size_mb(std::string{"1"}).slot_count, 256U);
+    EXPECT_EQ(parse_rdma_replication_buffer_size_mb(std::string{"4"}).slot_count, 1024U);
+    EXPECT_EQ(parse_rdma_replication_buffer_size_mb(std::string{"64"}).slot_count, 16384U);
+    EXPECT_EQ(parse_rdma_replication_buffer_size_mb(std::string{"007"}).slot_count, 1792U);
+}
+
+// The upper limit is the range where the number of slots fits in a signed 32-bit integer
+TEST_F(replication_config_test, buffer_size_upper_boundary) {
+    auto accepted = parse_rdma_replication_buffer_size_mb(std::string{"8388607"});
+    EXPECT_TRUE(accepted.ok);
+    EXPECT_EQ(accepted.slot_count, 2147483392U);
+
+    auto rejected = parse_rdma_replication_buffer_size_mb(std::string{"8388608"});
+    EXPECT_FALSE(rejected.ok);
+    EXPECT_EQ(rejected.slot_count, 0U);
+}
+
+TEST_F(replication_config_test, buffer_size_rejects_invalid_values) {
+    for (char const* text : {"", " ", "0", "-1", "+1", "1 ", " 1", "1.5", "abc", "4abc", "0x10",
+                             "99999999999999999999999999"}) {
+        auto result = parse_rdma_replication_buffer_size_mb(std::string{text});
+        EXPECT_FALSE(result.ok) << "value: '" << text << "'";
+        EXPECT_NE(result.error_message.find("TSURUGI_RDMA_REPLICATION_BUFFER_SIZE_MB"), std::string::npos)
+            << "value: '" << text << "'";
+        EXPECT_EQ(result.slot_count, 0U) << "value: '" << text << "'";
+    }
+}
 
 // --- parse_service_id ---
 

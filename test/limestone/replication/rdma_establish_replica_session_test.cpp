@@ -39,6 +39,7 @@
 #include <replication/replication_message_io.h>
 
 #include "replication_test_helper.h"
+#include "test_log_transfer_environment.h"
 
 namespace limestone::testing {
 
@@ -103,6 +104,9 @@ constexpr std::uint64_t stub_master_instance_id = 0xF00DU;
  */
 class rdma_establish_replica_session_test : public ::testing::Test {
 protected:
+    // The copy of the values of the environment variables given to the datastore (instead of setenv)
+    limestone::testing::test_log_transfer_environment log_transfer_environment_{};
+
     void SetUp() override {
         std::error_code ec;
         auto const      tmp_root = std::filesystem::temp_directory_path(ec);
@@ -121,16 +125,12 @@ protected:
 
         // The replica_server's internal datastore loads the replication configuration
         // from the environment, so these must be in place before initialize().
-        ::setenv("TSURUGI_REPLICATION_HANDSHAKE_SOCKET", server_socket_path_.c_str(), 1);
-        ::setenv("TSURUGI_REPLICATION_SERVICE_ID", "58", 1);
-        ::setenv("REPLICATION_RDMA_SLOTS", "4", 1);
-        ::unsetenv("TSURUGI_REPLICATION_ENDPOINT");
+        log_transfer_environment_.rdma_handshake_socket = server_socket_path_;
+        log_transfer_environment_.log_transfer_mode = "replication-rdma";
+        log_transfer_environment_.rdma_service_id = "58";
     }
 
     void TearDown() override {
-        ::unsetenv("TSURUGI_REPLICATION_HANDSHAKE_SOCKET");
-        ::unsetenv("TSURUGI_REPLICATION_SERVICE_ID");
-        ::unsetenv("REPLICATION_RDMA_SLOTS");
         client_.reset();
         server_.reset();
         if (!temp_dir_.empty()) {

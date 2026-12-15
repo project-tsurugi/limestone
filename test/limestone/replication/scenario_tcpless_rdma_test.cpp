@@ -38,6 +38,7 @@
 
 #include <blob_file_resolver.h>
 #include <datastore_impl.h>
+#include "test_log_transfer_environment.h"
 #include <log_channel_impl.h>
 #include <limestone/api/log_channel.h>
 #include <limestone/replication/rdma_daemon_process.h>
@@ -205,6 +206,9 @@ void expect_no_new_tcp_sockets(pid_t pid, std::set<std::string> const& baseline,
  */
 class scenario_tcpless_rdma_test : public ::testing::Test {
 protected:
+    // The copy of the values of the environment variables given to the datastore (instead of setenv)
+    limestone::testing::test_log_transfer_environment log_transfer_environment_{};
+
     enum class replica_mode { process, thread };
     void SetUp() override {
         boost::filesystem::remove_all(base_location);
@@ -214,9 +218,9 @@ protected:
         server_socket_path_ = std::string{base_location} + "/server.sock";
         client_socket_path_ = std::string{base_location} + "/client.sock";
 
-        ::setenv("TSURUGI_REPLICATION_SERVICE_ID", std::to_string(service_id).c_str(), 1);
-        ::setenv("REPLICATION_RDMA_SLOTS", "1024", 1);
-        ::unsetenv("TSURUGI_REPLICATION_ENDPOINT");
+        log_transfer_environment_.log_transfer_mode = "replication-rdma";
+        log_transfer_environment_.rdma_service_id = std::to_string(service_id);
+        log_transfer_environment_.rdma_replication_buffer_size_mb = "4";
     }
 
     void TearDown() override {
@@ -241,9 +245,6 @@ protected:
         replica_.reset();
         client_.reset();
         server_.reset();
-        ::unsetenv("TSURUGI_REPLICATION_HANDSHAKE_SOCKET");
-        ::unsetenv("TSURUGI_REPLICATION_SERVICE_ID");
-        ::unsetenv("REPLICATION_RDMA_SLOTS");
         boost::filesystem::remove_all(base_location);
     }
 
@@ -278,9 +279,14 @@ protected:
     // registration reaches the daemon: there is no master-side retry, so the master
     // must not start the handshake before the replica is seated.
     void start_replica_process() {
-        ::setenv("TSURUGI_REPLICATION_HANDSHAKE_SOCKET", server_socket_path_.c_str(), 1);
+        // tgreplica is another process, so the settings are given by the environment variables
         replica_ = std::make_unique<daemon_process>(
-            std::vector<std::string>{replica_location}, TGREPLICA_BIN);
+            std::vector<std::string>{replica_location}, TGREPLICA_BIN,
+            std::vector<std::string>{
+                "TSURUGI_LOG_TRANSFER_MODE=" + log_transfer_environment_.log_transfer_mode.value(),
+                "TSURUGI_RDMA_HANDSHAKE_SOCKET=" + server_socket_path_,
+                "TSURUGI_RDMA_SERVICE_ID=" + log_transfer_environment_.rdma_service_id.value(),
+            });
         ASSERT_TRUE(replica_->started());
         ASSERT_TRUE(replica_->wait_for_log("waiting for the master"))
             << "tgreplica did not reach the handshake wait in time";
@@ -301,7 +307,7 @@ protected:
         // settings from the environment, so set the handshake socket first, just as
         // the process mode does before launching tgreplica. gen_datastore() later
         // overwrites it with the client-side value for the master.
-        ::setenv("TSURUGI_REPLICATION_HANDSHAKE_SOCKET", server_socket_path_.c_str(), 1);
+        log_transfer_environment_.rdma_handshake_socket = server_socket_path_;
         server_impl_ = std::make_unique<limestone::replication::replica_server>();
         server_impl_->initialize(boost::filesystem::path{replica_location});
         replica_thread_ = std::thread([this]() {
@@ -337,7 +343,7 @@ protected:
     void run_wal_data_flow(replica_mode mode);
 
     void gen_datastore() {
-        ::setenv("TSURUGI_REPLICATION_HANDSHAKE_SOCKET", client_socket_path_.c_str(), 1);
+        log_transfer_environment_.rdma_handshake_socket = client_socket_path_;
         limestone::api::configuration conf{};
         conf.set_data_location(master_location);
         ds_ = std::make_unique<limestone::api::datastore_test>(conf);

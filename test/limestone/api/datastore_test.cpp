@@ -26,6 +26,7 @@
 #include "test_root.h"
 #include "internal.h"
 #include "datastore_impl.h"
+#include "test_log_transfer_environment.h"
 #include "limestone_exception_helper.h"
 #include "limestone/log/testdata.h"
 #include <limestone/api/limestone_exception.h>
@@ -43,6 +44,9 @@ constexpr const char* parent_directory = "/tmp/datastore_test";
 
 class datastore_test : public ::testing::Test {
 public:
+    // The copy of the values of the environment variables given to the datastore (instead of setenv)
+    limestone::testing::test_log_transfer_environment log_transfer_environment_{};
+
     static inline std::atomic<std::size_t> durable_epoch_{0};
 
     virtual void SetUp() {
@@ -53,7 +57,6 @@ public:
     virtual void TearDown() {
         datastore_ = nullptr;
         limestone::testing::enable_exception_throwing = false;  // in case a test left it set
-        unsetenv("TSURUGI_REPLICATION_ENDPOINT");
         if (system("rm -rf /tmp/datastore_test") != 0) {
             std::cerr << "cannot remove directory" << std::endl;
         }
@@ -426,7 +429,6 @@ TEST_F(datastore_test, datastore_impl_identity_fields_are_set) { // NOLINT
 
 #ifdef ENABLE_ALTIMETER
 TEST_F(datastore_test, altimeter_wal_stored_log_written) { // NOLINT
-    unsetenv("TSURUGI_REPLICATION_ENDPOINT");
     if (system("rm -rf /tmp/datastore_test") != 0) {
         std::cerr << "cannot remove directory" << std::endl;
     }
@@ -455,7 +457,6 @@ TEST_F(datastore_test, altimeter_wal_stored_log_written) { // NOLINT
 }
 
 TEST_F(datastore_test, altimeter_wal_stored_log_failure_written) { // NOLINT
-    unsetenv("TSURUGI_REPLICATION_ENDPOINT");
     if (system("rm -rf /tmp/datastore_test") != 0) {
         std::cerr << "cannot remove directory" << std::endl;
     }
@@ -487,7 +488,8 @@ TEST_F(datastore_test, altimeter_wal_stored_log_failure_written) { // NOLINT
 }
 
 TEST_F(datastore_test, altimeter_wal_shipped_log_written) { // NOLINT
-    setenv("TSURUGI_REPLICATION_ENDPOINT", "tcp://127.0.0.1:12345", 1);
+    log_transfer_environment_.log_transfer_mode = "replication-tcp";
+    log_transfer_environment_.tcp_endpoint = "tcp://127.0.0.1:12345";
     if (system("rm -rf /tmp/datastore_test") != 0) {
         std::cerr << "cannot remove directory" << std::endl;
     }
@@ -507,6 +509,9 @@ TEST_F(datastore_test, altimeter_wal_shipped_log_written) { // NOLINT
         auto* impl = datastore_->get_impl();
         ASSERT_NE(impl, nullptr);
 
+        // No connection with the replica is created. The sending is replaced with a function for the test, so only
+        // the state where the replica exists is made
+        impl->set_replica_exists_for_test();
         impl->set_group_commit_sender_for_tests([](uint64_t) { return false; });
         EXPECT_FALSE(impl->propagate_group_commit(100));
 
@@ -521,7 +526,6 @@ TEST_F(datastore_test, altimeter_wal_shipped_log_written) { // NOLINT
     EXPECT_NE(contents.find("result:1"), std::string::npos);
     EXPECT_NE(contents.find("result:2"), std::string::npos);
 
-    unsetenv("TSURUGI_REPLICATION_ENDPOINT");
 }
 #endif
 

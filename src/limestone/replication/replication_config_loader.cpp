@@ -24,9 +24,8 @@ namespace limestone::replication {
 
 namespace {
 
-constexpr char const* handshake_socket_env_name = "TSURUGI_REPLICATION_HANDSHAKE_SOCKET";
-constexpr char const* service_id_env_name = "TSURUGI_REPLICATION_SERVICE_ID";
-constexpr char const* endpoint_env_name = "TSURUGI_REPLICATION_ENDPOINT";
+constexpr char const* service_id_env_name = "TSURUGI_RDMA_SERVICE_ID";
+constexpr char const* rdma_replication_buffer_size_mb_env_name = "TSURUGI_RDMA_REPLICATION_BUFFER_SIZE_MB";
 
 replication_config_parse_result fail(std::string message) {
     return {false, std::move(message), replication_config{}};
@@ -39,24 +38,22 @@ replication_config_parse_result succeed(replication_config config) {
 } // namespace
 
 replication_config_parse_result make_replication_config(replication_config_input const& input) {
-    if (input.handshake_socket.has_value() && input.endpoint_defined) {
-        return fail("the handshake socket and the TCP endpoint are both configured; "
-            "the replication mode is ambiguous");
+    if (input.mode == internal::log_transfer_mode::replication_tcp) {
+        if (!input.endpoint_defined) {
+            return fail("a TCP endpoint must be configured in TCP replication mode");
+        }
+        return succeed(replication_config{replication_mode::tcp, {}, 0});
     }
-    if (!input.handshake_socket.has_value()) {
-        if (input.service_id.has_value()) {
-            return fail("a service_id is configured without a handshake socket; "
-                "the RDMA replication settings are incomplete");
-        }
-        if (input.endpoint_defined) {
-            return succeed(replication_config{replication_mode::tcp, {}, 0});
-        }
+    if (input.mode != internal::log_transfer_mode::replication_rdma) {
         return succeed(replication_config{});
     }
 #ifndef LIMESTONE_ENABLE_RDMA
-    return fail("a handshake socket is configured but this build does not support RDMA "
+    return fail("RDMA replication mode is specified but this build does not support RDMA "
         "(ENABLE_RDMA=OFF)");
 #else
+    if (!input.handshake_socket.has_value()) {
+        return fail("a handshake socket must be configured in RDMA replication mode");
+    }
     if (input.handshake_socket->empty()) {
         return fail("the configured handshake socket path is empty");
     }
@@ -89,21 +86,45 @@ std::optional<std::uint64_t> parse_service_id(std::string const& text) {
     return parsed;
 }
 
-replication_config_parse_result load_replication_config_from_environment() {
-    replication_config_input input{};
+rdma_replication_buffer_size_parse_result parse_rdma_replication_buffer_size_mb(
+    std::optional<std::string> const& text) {
+    if (!text.has_value()) {
+        return {true, {}, default_rdma_replication_buffer_size_mb * rdma_slots_per_mib};
+    }
+    constexpr std::uint64_t max_size_mb =
+        static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max()) / rdma_slots_per_mib;
+    std::string const prefix = std::string(rdma_replication_buffer_size_mb_env_name) + " ";
+    if (text->empty() || text->find_first_not_of("0123456789") != std::string::npos) {
+        return {false, prefix + "is not a valid decimal integer: " + *text, 0};
+    }
+    errno = 0;
+    std::uint64_t const size_mb = std::strtoull(text->c_str(), nullptr, 10);
+    if (errno == ERANGE || size_mb < 1 || size_mb > max_size_mb) {
+        return {false, prefix + "must be 1.." + std::to_string(max_size_mb) + ": " + *text, 0};
+    }
+    return {true, {}, static_cast<std::uint32_t>(size_mb * rdma_slots_per_mib)};
+}
 
-    if (char const* socket_env = std::getenv(handshake_socket_env_name); socket_env != nullptr) {
-        input.handshake_socket = std::string{socket_env};
-    }
-    if (char const* service_id_env = std::getenv(service_id_env_name); service_id_env != nullptr) {
-        auto parsed = parse_service_id(service_id_env);
-        if (!parsed.has_value()) {
-            return fail(std::string(service_id_env_name)
-                + " is not a valid unsigned 64-bit decimal integer: " + service_id_env);
+replication_config_parse_result load_replication_config_from_environment(
+    internal::log_transfer_environment const& environment, internal::log_transfer_mode mode) {
+    replication_config_input input{};
+    input.mode = mode;
+
+    // The values the mode does not refer to are not used (an invalid value does not cause a failure)
+    if (mode == internal::log_transfer_mode::replication_rdma) {
+        input.handshake_socket = environment.rdma_handshake_socket;
+        if (environment.rdma_service_id.has_value()) {
+            auto parsed = parse_service_id(*environment.rdma_service_id);
+            if (!parsed.has_value()) {
+                return fail(std::string(service_id_env_name)
+                    + " is not a valid unsigned 64-bit decimal integer: " + *environment.rdma_service_id);
+            }
+            input.service_id = parsed;
         }
-        input.service_id = parsed;
     }
-    input.endpoint_defined = std::getenv(endpoint_env_name) != nullptr;
+    if (mode == internal::log_transfer_mode::replication_tcp) {
+        input.endpoint_defined = environment.tcp_endpoint.has_value();
+    }
 
     return make_replication_config(input);
 }

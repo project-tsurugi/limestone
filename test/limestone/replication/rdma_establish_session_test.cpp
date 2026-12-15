@@ -30,6 +30,7 @@
 #include <limestone/api/configuration.h>
 #include <limestone/api/datastore.h>
 #include <datastore_impl.h>
+#include "test_log_transfer_environment.h"
 #include <log_channel_impl.h>
 #include <limestone/replication/rdma_daemon_process.h>
 #include <rdma/handshake_client_base.h>
@@ -59,7 +60,8 @@ using limestone::replication::replication_protocol_version;
 
 constexpr std::chrono::milliseconds default_wait_timeout{5000};
 constexpr std::uint64_t service_id = 57U;
-constexpr std::uint32_t slot_count = 4U;
+// The number of slots for the send buffer of 1 MiB (the size given by the environment variable)
+constexpr std::uint32_t slot_count = 256U;
 
 // The vendor mock does not dereference the remote DMA address on the master side,
 // so the stub can hand out an arbitrary value in place of a real replica receiver.
@@ -105,6 +107,9 @@ public:
  */
 class rdma_establish_session_test : public ::testing::Test {
 protected:
+    // The copy of the values of the environment variables given to the datastore (instead of setenv)
+    limestone::testing::test_log_transfer_environment log_transfer_environment_{};
+
     void SetUp() override {
         std::error_code ec;
         auto const      tmp_root = std::filesystem::temp_directory_path(ec);
@@ -120,16 +125,13 @@ protected:
 
         // The datastore_impl constructor loads the replication configuration from the
         // environment, so these must be in place before each test constructs one.
-        ::setenv("TSURUGI_REPLICATION_HANDSHAKE_SOCKET", client_socket_path_.c_str(), 1);
-        ::setenv("TSURUGI_REPLICATION_SERVICE_ID", "57", 1);
-        ::setenv("REPLICATION_RDMA_SLOTS", "4", 1);
-        ::unsetenv("TSURUGI_REPLICATION_ENDPOINT");
+        log_transfer_environment_.rdma_handshake_socket = client_socket_path_;
+        log_transfer_environment_.log_transfer_mode = "replication-rdma";
+        log_transfer_environment_.rdma_service_id = "57";
+        log_transfer_environment_.rdma_replication_buffer_size_mb = "1";
     }
 
     void TearDown() override {
-        ::unsetenv("TSURUGI_REPLICATION_HANDSHAKE_SOCKET");
-        ::unsetenv("TSURUGI_REPLICATION_SERVICE_ID");
-        ::unsetenv("REPLICATION_RDMA_SLOTS");
         client_.reset();
         server_.reset();
         if (!temp_dir_.empty()) {

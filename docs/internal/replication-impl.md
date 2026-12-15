@@ -240,13 +240,19 @@ persistent_callbackが呼ばれるようになる。
 
 ### マスター
 
-* TSURUGI_REPLICATION_ENDPOINT
+* TSURUGI_LOG_TRANSFER_MODE
+  * `replication-tcp`
+  * TCPのレプリケーションを行うことを指定する。指定しないと、TSURUGI_TCP_ENDPOINTを設定していても、レプリケーションは行わない。
+* TSURUGI_TCP_ENDPOINT
   * `tcp://<host>:<port>`
   * 接続するレプリカのIPアドレスとポートを指定する
 
 ### レプリカ
 
-* TSURUGI_REPLICATION_ENDPOINT
+* TSURUGI_LOG_TRANSFER_MODE
+  * `replication-tcp`
+  * 指定しないと、レプリカは起動しない。
+* TSURUGI_TCP_ENDPOINT
   * `tcp://<host>:<port>`
   * 自身がリッスンするホストとポートを指定する。
 * ログディレクトリのパス
