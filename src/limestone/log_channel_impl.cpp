@@ -68,11 +68,12 @@ void log_channel_impl::begin_session_at(epoch_id_type epoch) {
         // rotation thread. Those writes are visible here because both
         // deactivate_session_and_consume_rotation_request() of the previous session and
         // activate_session_and_consume_rotation_request() above go through rotation_state.mutex.
+        auto& file_ops = datastore_->get_impl()->file_ops();
         if (channel.strm_ != nullptr && !channel.registered_) {
             // fclose releases the stream even on failure, so clear the pointer first
             FILE* rotated = channel.strm_;
             channel.strm_ = nullptr;
-            if (fclose(rotated) != 0) {  // NOLINT(*-owning-memory)
+            if (file_ops.fclose(rotated) != 0) {  // NOLINT(*-owning-memory)
                 LOG_AND_THROW_IO_EXCEPTION("fclose failed", errno);
             }
         }
@@ -80,12 +81,12 @@ void log_channel_impl::begin_session_at(epoch_id_type epoch) {
             // an unregistered file is opened by the first session after the channel is created or rotated, and may be
             // created
             const bool may_create = !channel.registered_;
-            channel.strm_ = fopen(log_file.c_str(), "a");  // NOLINT(*-owning-memory)
+            channel.strm_ = file_ops.fopen(log_file.c_str(), "a");  // NOLINT(*-owning-memory)
             if (!channel.strm_) {
                 LOG_AND_THROW_IO_EXCEPTION("cannot make file on " + channel.location_.string(), errno);
             }
             // persist the name of the created file before this session becomes durable
-            if (may_create && datastore_->get_impl()->file_ops().fsync_directory(channel.location_) != 0) {
+            if (may_create && file_ops.fsync_directory(channel.location_) != 0) {
                 LOG_AND_THROW_IO_EXCEPTION("fail to fsync directory: " + channel.location_.string(), errno);
             }
             setvbuf(channel.strm_, nullptr, _IOFBF, 128L * 1024L);  // NOLINT, NB. glibc may ignore size when _IOFBF and buffer=NULL

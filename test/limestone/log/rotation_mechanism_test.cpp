@@ -19,11 +19,13 @@
 #include <chrono>
 #include <fstream>
 #include <future>
+#include <map>
 #include <mutex>
 #include <sstream>
 #include <thread>
 
 #include "datastore_impl.h"
+#include "file_operations.h"
 #include "internal.h"
 #include "limestone/api/limestone_exception.h"
 #include "limestone_exception_helper.h"
@@ -33,6 +35,51 @@
 namespace limestone::testing {
 
 using namespace limestone::api;
+
+// Counts the fopen and fclose calls for the WAL files (pwal_*) per file name. It is also called from the background
+// threads of the datastore, so it is guarded by a mutex.
+class wal_file_open_recorder : public limestone::internal::real_file_operations {
+public:
+    FILE* fopen(const char* filename, const char* mode) override {
+        FILE* strm = real_file_operations::fopen(filename, mode);
+        std::string name = boost::filesystem::path(filename).filename().string();
+        if (strm != nullptr && name.rfind("pwal_", 0) == 0) {
+            std::scoped_lock lock(mutex_);
+            names_[strm] = name;
+            ++open_counts_[name];
+        }
+        return strm;
+    }
+    int fclose(FILE* stream) override {
+        {
+            std::scoped_lock lock(mutex_);
+            if (auto it = names_.find(stream); it != names_.end()) {
+                ++close_counts_[it->second];
+                names_.erase(it);
+            }
+        }
+        return real_file_operations::fclose(stream);
+    }
+    // the number of times a file was opened by the name
+    [[nodiscard]] std::size_t open_count(std::string const& name) const {
+        std::scoped_lock lock(mutex_);
+        auto it = open_counts_.find(name);
+        return it == open_counts_.end() ? 0 : it->second;
+    }
+    // the number of times a stream opened by the name was closed (counted by the name at the open, even if the file
+    // has been renamed since then)
+    [[nodiscard]] std::size_t close_count(std::string const& name) const {
+        std::scoped_lock lock(mutex_);
+        auto it = close_counts_.find(name);
+        return it == close_counts_.end() ? 0 : it->second;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    std::map<FILE*, std::string> names_;
+    std::map<std::string, std::size_t> open_counts_;
+    std::map<std::string, std::size_t> close_counts_;
+};
 
 // Unit tests for the WAL rotation mechanism (issue #139, design doc 03).
 // A rotation request selects its targets by a directory scan, renames the
@@ -48,6 +95,7 @@ public:
             std::cerr << "cannot make directory" << std::endl;
         }
         limestone::internal::setup_initial_logdir(boost::filesystem::path(location));
+        limestone::api::datastore_impl::set_file_operations_for_test(&file_ops_);
         regen_datastore();
     }
 
@@ -63,10 +111,12 @@ public:
         limestone::testing::enable_exception_throwing = false;
         limestone::internal::rotate_pwal_file_rename_for_test = nullptr;
         datastore_ = nullptr;
+        limestone::api::datastore_impl::set_file_operations_for_test(nullptr);
         boost::filesystem::remove_all(location);
     }
 
 protected:
+    wal_file_open_recorder file_ops_{};
     std::unique_ptr<limestone::api::datastore_test> datastore_{};
     std::future<void> backup_future_{};
 
@@ -200,6 +250,142 @@ TEST_F(rotation_mechanism_test, active_channel_file_is_renamed_at_end_session) {
     EXPECT_TRUE(file_contains(rotated, "k2"));
 
     datastore_->get_impl()->set_on_rotate_before_wait_for_test(nullptr);
+}
+
+// The WAL file is kept open across sessions: without a rotation, the file is opened only once however many sessions
+// run, and the data of all the sessions goes to the same file.
+TEST_F(rotation_mechanism_test, sessions_without_rotation_keep_the_file_open) {
+    log_channel& channel = datastore_->create_channel();  // pwal_0000
+    datastore_->ready();
+    datastore_->switch_epoch(2);
+    channel.begin_session();
+    channel.add_entry(1, "k1", "v1", {2, 0});
+    channel.end_session();
+    channel.begin_session();
+    channel.add_entry(1, "k2", "v2", {2, 1});
+    channel.end_session();
+    channel.begin_session();
+    channel.add_entry(1, "k3", "v3", {2, 2});
+    channel.end_session();
+
+    EXPECT_EQ(file_ops_.open_count("pwal_0000"), 1U);
+    EXPECT_EQ(file_ops_.close_count("pwal_0000"), 0U);
+    boost::filesystem::path pwal = boost::filesystem::path(location) / "pwal_0000";
+    EXPECT_TRUE(file_contains(pwal, "k1"));
+    EXPECT_TRUE(file_contains(pwal, "k2"));
+    EXPECT_TRUE(file_contains(pwal, "k3"));
+}
+
+// After a rotation of an inactive channel: the next session closes the renamed file and opens a new one, and its data
+// goes only to the new file.
+TEST_F(rotation_mechanism_test, session_after_rotation_of_inactive_channel_writes_to_new_file) {
+    log_channel& channel = datastore_->create_channel();  // pwal_0000
+    datastore_->ready();
+    datastore_->switch_epoch(2);
+    channel.begin_session();
+    channel.add_entry(1, "k1", "v1", {2, 0});
+    channel.end_session();
+
+    start_rotation(3, {});
+    finish_rotation();
+
+    // The rotation thread does not close the file; the next session does.
+    EXPECT_EQ(file_ops_.open_count("pwal_0000"), 1U);
+    EXPECT_EQ(file_ops_.close_count("pwal_0000"), 0U);
+
+    channel.begin_session();
+    channel.add_entry(1, "k2", "v2", {3, 0});
+    channel.end_session();
+
+    EXPECT_EQ(file_ops_.open_count("pwal_0000"), 2U);
+    EXPECT_EQ(file_ops_.close_count("pwal_0000"), 1U);
+    boost::filesystem::path rotated = find_rotated_pwal("pwal_0000.");
+    ASSERT_FALSE(rotated.empty());
+    EXPECT_TRUE(file_contains(rotated, "k1"));
+    EXPECT_FALSE(file_contains(rotated, "k2"));
+    boost::filesystem::path pwal = boost::filesystem::path(location) / "pwal_0000";
+    EXPECT_FALSE(file_contains(pwal, "k1"));
+    EXPECT_TRUE(file_contains(pwal, "k2"));
+}
+
+// After a rotation of an active channel (renamed at end_session): the next session closes the renamed file and opens a
+// new one, and its data goes only to the new file.
+TEST_F(rotation_mechanism_test, session_after_rotation_of_active_channel_writes_to_new_file) {
+    log_channel& channel = datastore_->create_channel();  // pwal_0000
+    datastore_->ready();
+    datastore_->switch_epoch(2);
+
+    std::atomic<bool> waiting{false};
+    datastore_->get_impl()->set_on_rotate_before_wait_for_test([&waiting] { waiting.store(true); });
+
+    // Issue the request while a session of epoch 3, newer than the rotation
+    // boundary epoch (2), is open.
+    start_rotation(3, [&] {
+        channel.begin_session();
+        channel.add_entry(1, "k1", "v1", {3, 0});
+    });
+    while (!waiting.load()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    channel.end_session();
+    finish_rotation();
+
+    // end_session only renames the file and does not close it.
+    EXPECT_EQ(file_ops_.open_count("pwal_0000"), 1U);
+    EXPECT_EQ(file_ops_.close_count("pwal_0000"), 0U);
+
+    channel.begin_session();
+    channel.add_entry(1, "k2", "v2", {3, 1});
+    channel.end_session();
+
+    EXPECT_EQ(file_ops_.open_count("pwal_0000"), 2U);
+    EXPECT_EQ(file_ops_.close_count("pwal_0000"), 1U);
+    boost::filesystem::path rotated = find_rotated_pwal("pwal_0000.");
+    ASSERT_FALSE(rotated.empty());
+    EXPECT_TRUE(file_contains(rotated, "k1"));
+    EXPECT_FALSE(file_contains(rotated, "k2"));
+    boost::filesystem::path pwal = boost::filesystem::path(location) / "pwal_0000";
+    EXPECT_FALSE(file_contains(pwal, "k1"));
+    EXPECT_TRUE(file_contains(pwal, "k2"));
+
+    datastore_->get_impl()->set_on_rotate_before_wait_for_test(nullptr);
+}
+
+// A second rotation comes with no session after the first one: the channel still keeps the renamed file open, but the
+// second rotation does not touch that file. The session after that closes the renamed file and opens a new one.
+TEST_F(rotation_mechanism_test, rotation_without_session_in_between) {
+    log_channel& channel = datastore_->create_channel();  // pwal_0000
+    datastore_->ready();
+    datastore_->switch_epoch(2);
+    channel.begin_session();
+    channel.add_entry(1, "k1", "v1", {2, 0});
+    channel.end_session();
+
+    start_rotation(3, {});
+    finish_rotation();
+    boost::filesystem::path rotated = find_rotated_pwal("pwal_0000.");
+    ASSERT_FALSE(rotated.empty());
+
+    start_rotation(4, {});
+    finish_rotation();
+
+    // The second rotation neither creates a new file nor moves the renamed file.
+    EXPECT_FALSE(boost::filesystem::exists(boost::filesystem::path(location) / "pwal_0000"));
+    EXPECT_TRUE(boost::filesystem::exists(rotated));
+    EXPECT_EQ(file_ops_.open_count("pwal_0000"), 1U);
+    EXPECT_EQ(file_ops_.close_count("pwal_0000"), 0U);
+
+    channel.begin_session();
+    channel.add_entry(1, "k2", "v2", {4, 0});
+    channel.end_session();
+
+    EXPECT_EQ(file_ops_.open_count("pwal_0000"), 2U);
+    EXPECT_EQ(file_ops_.close_count("pwal_0000"), 1U);
+    EXPECT_TRUE(file_contains(rotated, "k1"));
+    EXPECT_FALSE(file_contains(rotated, "k2"));
+    boost::filesystem::path pwal = boost::filesystem::path(location) / "pwal_0000";
+    EXPECT_FALSE(file_contains(pwal, "k1"));
+    EXPECT_TRUE(file_contains(pwal, "k2"));
 }
 
 // Test matrix "rotation of orphan files": a pwal_NNNN bound to no channel is
