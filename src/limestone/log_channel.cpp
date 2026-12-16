@@ -84,12 +84,11 @@ void log_channel::finalize_session_file() {
     if (fsync(fileno(strm_)) != 0) {
         LOG_AND_THROW_IO_EXCEPTION("fsync failed", errno);
     }
-    if (fclose(strm_) != 0) {  // NOLINT(*-owning-memory)
-        LOG_AND_THROW_IO_EXCEPTION("fclose failed", errno);
-    }
+    // The WAL file is not closed here and is reused by the next session. When a rotation has renamed it,
+    // begin_session of the next session closes it and opens a new one.
 
     // Rotation mechanism: lower the session active flag and consume a requested
-    // rotation (rename) if any. This runs right after the fclose and before the
+    // rotation (rename) if any. This runs right after the fsync and before the
     // replica ACK wait, so that the rotation completion never depends on the
     // replica's response time.
     impl_->deactivate_session_and_consume_rotation_request();
