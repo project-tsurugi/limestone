@@ -17,22 +17,18 @@
 #include <boost/filesystem.hpp>
 #include <boost/filesystem/fstream.hpp>
 
-#include "limestone/api/log_channel.h"
 #include "snapshot_impl.h"
 #include "cursor_impl.h"
 #include "locator/locator_format.h"
 #include "locator/locator_writer.h"
 #include "test_root.h"
+#include "wal_file_writer.h"
 
 namespace limestone::testing {
-
-using limestone::api::log_channel;
 
 class snapshot_impl_test : public ::testing::Test {
 protected:
     static constexpr const char* location = "/tmp/snapshot_impl_test";
-    std::unique_ptr<limestone::api::datastore_test> datastore_;
-    log_channel* lc0_{};
 
     void SetUp() override {
         if (boost::filesystem::exists(location)) {
@@ -40,49 +36,28 @@ protected:
         }
         boost::filesystem::remove_all(location);
         boost::filesystem::create_directory(location);
-        gen_datastore();
     }
 
     void TearDown() override {
-        datastore_ = nullptr;
         if (boost::filesystem::exists(location)) {
             boost::filesystem::permissions(location, boost::filesystem::owner_all);
         }
         boost::filesystem::remove_all(location);
     }
 
-    void gen_datastore() {
-        limestone::api::configuration conf{};
-        conf.set_data_location(location);
-
-        datastore_ = std::make_unique<limestone::api::datastore_test>(conf);
-        lc0_ = &datastore_->create_channel();
-        datastore_->ready();
-    }
-
     void create_log_file(const std::string& filename,
                          const std::vector<std::tuple<api::storage_id_type, std::string, std::string, api::write_version_type>>& entries) {
-        lc0_->begin_session();
-        for (const auto& entry : entries) {
-            lc0_->add_entry(std::get<0>(entry), std::get<1>(entry), std::get<2>(entry), std::get<3>(entry));
-        }
-        lc0_->end_session();
-
-        // 元のファイル（ログ出力）
-        boost::filesystem::path pwal_file = boost::filesystem::path(location) / "pwal_0000";
-
-        // target_file を location からの相対パスで構築
+        // build target_file as a path relative to location
         boost::filesystem::path target_file = boost::filesystem::path(location) / filename;
 
-        // 親ディレクトリを作成
+        // create the parent directory
         boost::filesystem::create_directories(target_file.parent_path());
 
-        // ファイル移動
-        if (boost::filesystem::exists(pwal_file)) {
-            boost::filesystem::rename(pwal_file, target_file);
-        } else {
-            throw std::runtime_error("expected pwal_0000 file not found");
+        wal_file_writer writer(target_file);
+        for (const auto& entry : entries) {
+            writer.add_entry(std::get<0>(entry), std::get<1>(entry), std::get<2>(entry), std::get<3>(entry));
         }
+        writer.close();
 
         // the locator file read by get_partitioned_cursors (every entry is a record)
         limestone::internal::locator_writer::build_from_file(

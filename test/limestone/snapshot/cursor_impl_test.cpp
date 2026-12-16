@@ -20,11 +20,9 @@
 
 
 #include "test_root.h"
-#include "limestone/api/log_channel.h"
+#include "wal_file_writer.h"
 
 namespace limestone::testing {
-
-using limestone::api::log_channel;
 
 class cursor_impl_testable : public  limestone::internal::cursor_impl {
 public:
@@ -95,8 +93,6 @@ private:
 class cursor_impl_test : public ::testing::Test {
 protected:
     static constexpr const char* location = "/tmp/cursor_impl_test";
-    std::unique_ptr<limestone::api::datastore_test> datastore_;
-    log_channel* lc0_{};
     entry_maker entry_maker_;
 
     void SetUp() override {
@@ -107,21 +103,9 @@ protected:
         if (!boost::filesystem::create_directory(location)) {
             std::cerr << "cannot make directory" << std::endl;
         }
-        gen_datastore();
-    }
-
-    void gen_datastore() {
-        limestone::api::configuration conf{};
-        conf.set_data_location(location);
-
-        datastore_ = std::make_unique<limestone::api::datastore_test>(conf);
-        lc0_ = &datastore_->create_channel();
-
-        datastore_->ready();
     }
 
     void TearDown() override {
-        datastore_ = nullptr;
         if (boost::filesystem::exists(location)) {
             boost::filesystem::permissions(location, boost::filesystem::owner_all);
         }
@@ -132,32 +116,11 @@ protected:
         const std::string& new_filename,
         const std::vector<std::tuple<limestone::api::storage_id_type, std::string, std::string, limestone::api::write_version_type>>& entries) {
 
-        lc0_->begin_session();
-
+        wal_file_writer writer(boost::filesystem::path(location) / new_filename);
         for (const auto& entry : entries) {
-            lc0_->add_entry(std::get<0>(entry), std::get<1>(entry), std::get<2>(entry), std::get<3>(entry));
+            writer.add_entry(std::get<0>(entry), std::get<1>(entry), std::get<2>(entry), std::get<3>(entry));
         }
-
-        lc0_->end_session();
-
-        boost::filesystem::path pwal_file = boost::filesystem::path(location) / "pwal_0000";
-        boost::filesystem::path new_file = boost::filesystem::path(location) / new_filename;
-
-        if (boost::filesystem::exists(pwal_file)) {
-            boost::filesystem::rename(pwal_file, new_file);
-        } else {
-            std::cerr << "Error: pwal_0000 file not found for renaming." << std::endl;
-        }
-    }
-
-    void rename_pwal_to(const std::string& name) {
-        boost::filesystem::path pwal_file = boost::filesystem::path(location) / "pwal_0000";
-        boost::filesystem::path target_file = boost::filesystem::path(location) / name;
-        if (boost::filesystem::exists(pwal_file)) {
-            boost::filesystem::rename(pwal_file, target_file);
-        } else {
-            FAIL() << "pwal_0000 file not found for renaming";
-        }
+        writer.close();
     }
 };
 
@@ -378,27 +341,19 @@ TEST_F(cursor_impl_test, validate_stream_broken) {
 // Verify while loop processes multiple entries with sorted keys
 TEST_F(cursor_impl_test, while_loop_processes_multiple_entries_sorted) {
     // Begin a session to write multiple entries into one file.
-    lc0_->begin_session();
-    // Write a non-relevant entry: remove_entry with key "a"
-    lc0_->remove_entry(1, "a", {1, 0});
-    // Write another non-relevant entry: remove_entry with key "b"
-    lc0_->remove_entry(1, "b", {1, 0});
-    // Write a relevant entry: normal_entry with key "d"
-    lc0_->add_entry(1, "d", "normal_value", {1, 1});
-    // Write a relevant entry: blob entry with key "e" (this produces a normal_with_blob entry)
-    lc0_->add_entry(1, "e", "blob_value", {1, 2}, {3001, 3002});
-    // Write one more non-relevant entry: remove_entry with key "f"
-    lc0_->remove_entry(1, "f", {1, 0});
-    lc0_->end_session();
-
-    // Rename the generated PWAL file to "snapshot_multi_sorted"
-    boost::filesystem::path pwal_file = boost::filesystem::path(location) / "pwal_0000";
     boost::filesystem::path snapshot_file = boost::filesystem::path(location) / "snapshot_multi_sorted";
-    if (boost::filesystem::exists(pwal_file)) {
-        boost::filesystem::rename(pwal_file, snapshot_file);
-    } else {
-        FAIL() << "pwal_0000 file not found for renaming";
-    }
+    wal_file_writer writer(snapshot_file);
+    // Write a non-relevant entry: remove_entry with key "a"
+    writer.remove_entry(1, "a", {1, 0});
+    // Write another non-relevant entry: remove_entry with key "b"
+    writer.remove_entry(1, "b", {1, 0});
+    // Write a relevant entry: normal_entry with key "d"
+    writer.add_entry(1, "d", "normal_value", {1, 1});
+    // Write a relevant entry: blob entry with key "e" (this produces a normal_with_blob entry)
+    writer.add_entry(1, "e", "blob_value", {1, 2}, {3001, 3002});
+    // Write one more non-relevant entry: remove_entry with key "f"
+    writer.remove_entry(1, "f", {1, 0});
+    writer.close();
 
     // Create a cursor using the snapshot file.
     cursor_impl_testable test_cursor(snapshot_file);
@@ -426,18 +381,10 @@ TEST_F(cursor_impl_test, while_loop_processes_multiple_entries_sorted) {
 // Verify that an invalid (non-relevant) entry is reset and skipped.
 TEST_F(cursor_impl_test, while_loop_resets_invalid_entry) {
     // Create a snapshot file with a single normal_entry.
-    lc0_->begin_session();
-    lc0_->add_entry(1, "irrelevant_key", "irrelevant_value", {1, 0});
-    lc0_->end_session();
-
-    // Rename the generated PWAL file to "snapshot_invalid"
-    boost::filesystem::path pwal_file = boost::filesystem::path(location) / "pwal_0000";
     boost::filesystem::path snapshot_file = boost::filesystem::path(location) / "snapshot_invalid";
-    if (boost::filesystem::exists(pwal_file)) {
-        boost::filesystem::rename(pwal_file, snapshot_file);
-    } else {
-        FAIL() << "pwal_0000 file not found for renaming";
-    }
+    wal_file_writer writer(snapshot_file);
+    writer.add_entry(1, "irrelevant_key", "irrelevant_value", {1, 0});
+    writer.close();
 
     // Set clear_storage to a threshold that makes the entry non-relevant.
     // For example, if the entry's write version is {1, 0}, setting the threshold to {1, 1} 
@@ -456,30 +403,22 @@ TEST_F(cursor_impl_test, while_loop_resets_invalid_entry) {
 // The entries are inserted in order: first by storage ID, then by key, then by write_version.
 TEST_F(cursor_impl_test, skip_non_target_entries_sorted) {
     // Begin a session to write multiple entries.
-    lc0_->begin_session();
+    boost::filesystem::path snapshot_file = boost::filesystem::path(location) / "snapshot_sorted";
+    wal_file_writer writer(snapshot_file);
     // For storage ID 1 (target entries):
     // Write a normal_entry with key "a"
-    lc0_->add_entry(1, "a", "value_a", {1, 0});
+    writer.add_entry(1, "a", "value_a", {1, 0});
     // Write a normal_with_blob entry with key "b"
-    lc0_->add_entry(1, "b", "value_b", {1, 1}, {2001, 2002});
+    writer.add_entry(1, "b", "value_b", {1, 1}, {2001, 2002});
     // Write a remove_entry with key "c"
-    lc0_->remove_entry(1, "c", {1, 2});
+    writer.remove_entry(1, "c", {1, 2});
     // Insert non-target entry for storage ID 1: clear_storage entry via truncate_storage.
-    lc0_->truncate_storage(1, {1, 3});
+    writer.truncate_storage(1, {1, 3});
     // For storage ID 2: non-target entry via add_storage.
-    lc0_->add_storage(2, {1, 4});
+    writer.add_storage(2, {1, 4});
     // For storage ID 3: non-target entry via remove_storage.
-    lc0_->remove_storage(3, {1, 5});
-    lc0_->end_session();
-
-    // Rename the generated PWAL file to "snapshot_sorted"
-    boost::filesystem::path pwal_file = boost::filesystem::path(location) / "pwal_0000";
-    boost::filesystem::path snapshot_file = boost::filesystem::path(location) / "snapshot_sorted";
-    if (boost::filesystem::exists(pwal_file)) {
-        boost::filesystem::rename(pwal_file, snapshot_file);
-    } else {
-        FAIL() << "pwal_0000 file not found for renaming";
-    }
+    writer.remove_storage(3, {1, 5});
+    writer.close();
 
     // Create a cursor using the snapshot file.
     cursor_impl_testable test_cursor(snapshot_file);
@@ -683,10 +622,11 @@ TEST_F(cursor_impl_test, compacted_only_normal_entry_returns) {
 }
 
 TEST_F(cursor_impl_test, snapshot_only_remove_entry_skipped) {
-    lc0_->begin_session();
-    lc0_->remove_entry(1, "key1", {1, 1});
-    lc0_->end_session();
-    rename_pwal_to("snapshot_remove");
+    {
+        wal_file_writer writer(boost::filesystem::path(location) / "snapshot_remove");
+        writer.remove_entry(1, "key1", {1, 1});
+        writer.close();
+    }
 
     boost::filesystem::path snapshot_file = boost::filesystem::path(location) / "snapshot_remove";
     cursor_impl_testable cursor(snapshot_file);
@@ -722,10 +662,11 @@ TEST_F(cursor_impl_test, snapshot_remove_entry_overrides_compacted_normal) {
         {1, "key1", "value_from_compacted", {1, 0}},
     });
 
-    lc0_->begin_session();
-    lc0_->remove_entry(1, "key1", {1, 1});
-    lc0_->end_session();
-    rename_pwal_to("snapshot_remove2");
+    {
+        wal_file_writer writer(boost::filesystem::path(location) / "snapshot_remove2");
+        writer.remove_entry(1, "key1", {1, 1});
+        writer.close();
+    }
 
     boost::filesystem::path snapshot_file = boost::filesystem::path(location) / "snapshot_remove2";
     boost::filesystem::path compacted_file = boost::filesystem::path(location) / "compacted_normal2";
