@@ -101,10 +101,10 @@ foreach(file ${SRCS})
         continue()
     endif()
 
-    # replication_test_helper.cpp is a helper source without any test suite, so it is
-    # registered as a source only: an add_test entry for it would match zero tests in
-    # the gtest_filter and pass vacuously without running anything.
-    if("${file}" MATCHES "/replication_test_helper\\.cpp$")
+    # replication_test_helper.cpp and wal_file_writer.cpp are helper sources without any
+    # test suite, so they are registered as sources only: an add_test entry for them would
+    # match zero tests in the gtest_filter and pass vacuously without running anything.
+    if("${file}" MATCHES "/(replication_test_helper|wal_file_writer)\\.cpp$")
         target_sources(${test_target} PRIVATE ${file})
         continue()
     endif()

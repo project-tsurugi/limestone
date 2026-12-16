@@ -58,40 +58,39 @@ void log_channel_impl::begin_session_at(epoch_id_type epoch) {
         // raise the session active flag.
         activate_session_and_consume_rotation_request();
 
-        auto log_file = channel.file_path();
-        // The WAL file is kept open across sessions. It is opened only by the first session after the channel is
-        // created and by the first session after a rotation has renamed it.
-        // The rotation thread never touches strm_; it only renames the file and clears registered_. So when the file
-        // is open but registered_ is cleared, strm_ refers to the renamed file: close it here and open a new one.
+        // The WAL file is kept open across sessions. registered_ is cleared only at the first session after the
+        // channel is created and at the first session after a rotation has renamed the file, and the file is opened
+        // only then.
+        // The rotation thread never touches strm_; it only renames the file and clears registered_. So when
+        // registered_ is cleared but the file is open, strm_ refers to the renamed file: close it before opening the
+        // new one.
         //
         // strm_ and registered_ read here may have been written by the thread of the previous session or by the
         // rotation thread. Those writes are visible here because both
         // deactivate_session_and_consume_rotation_request() of the previous session and
         // activate_session_and_consume_rotation_request() above go through rotation_state.mutex.
-        auto& file_ops = datastore_->get_impl()->file_ops();
-        if (channel.strm_ != nullptr && !channel.registered_) {
-            // fclose releases the stream even on failure, so clear the pointer first
-            FILE* rotated = channel.strm_;
-            channel.strm_ = nullptr;
-            if (file_ops.fclose(rotated) != 0) {  // NOLINT(*-owning-memory)
-                LOG_AND_THROW_IO_EXCEPTION("fclose failed", errno);
+        if (!channel.registered_) {
+            auto& file_ops = datastore_->get_impl()->file_ops();
+            if (channel.strm_ != nullptr) {
+                // fclose releases the stream even on failure, so clear the pointer first
+                FILE* rotated = channel.strm_;
+                channel.strm_ = nullptr;
+                if (file_ops.fclose(rotated) != 0) {  // NOLINT(*-owning-memory)
+                    LOG_AND_THROW_IO_EXCEPTION("fclose failed", errno);
+                }
             }
-        }
-        if (channel.strm_ == nullptr) {
-            // an unregistered file is opened by the first session after the channel is created or rotated, and may be
-            // created
-            const bool may_create = !channel.registered_;
+            auto log_file = channel.file_path();
             channel.strm_ = file_ops.fopen(log_file.c_str(), "a");  // NOLINT(*-owning-memory)
             if (!channel.strm_) {
                 LOG_AND_THROW_IO_EXCEPTION("cannot make file on " + channel.location_.string(), errno);
             }
             // persist the name of the created file before this session becomes durable
-            if (may_create && file_ops.fsync_directory(channel.location_) != 0) {
+            if (file_ops.fsync_directory(channel.location_) != 0) {
                 LOG_AND_THROW_IO_EXCEPTION("fail to fsync directory: " + channel.location_.string(), errno);
             }
             setvbuf(channel.strm_, nullptr, _IOFBF, 128L * 1024L);  // NOLINT, NB. glibc may ignore size when _IOFBF and buffer=NULL
+            channel.register_session_file(log_file);
         }
-        channel.register_session_file(log_file);
         log_entry::begin_session(channel.strm_, epoch);
         send_replica_message(static_cast<uint64_t>(epoch), [](replication::message_log_entries &msg) {
             msg.set_session_begin_flag(true);

@@ -180,7 +180,7 @@ public:
     void activate_session_and_consume_rotation_request();
 
     /**
-     * @brief called right after the fclose of the session file;
+     * @brief called right after the fsync of the session file;
      *        lowers the session active flag, and if the rotation status is
      *        requested, consumes the request (renames the file)
      */

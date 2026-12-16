@@ -36,10 +36,15 @@ namespace limestone::testing {
 
 using namespace limestone::api;
 
-// Counts the fopen and fclose calls for the WAL files (pwal_*) per file name. It is also called from the background
-// threads of the datastore, so it is guarded by a mutex.
+/**
+ * @brief counts the fopen and fclose calls for the WAL files (pwal_*) per file name.
+ * @details It is also called from the background threads of the datastore, so it is guarded by a mutex.
+ */
 class wal_file_open_recorder : public limestone::internal::real_file_operations {
 public:
+    /**
+     * @brief opens the file, and counts the call if it is a WAL file.
+     */
     FILE* fopen(const char* filename, const char* mode) override {
         FILE* strm = real_file_operations::fopen(filename, mode);
         std::string name = boost::filesystem::path(filename).filename().string();
@@ -50,6 +55,9 @@ public:
         }
         return strm;
     }
+    /**
+     * @brief closes the file, and counts the call if the stream was opened as a WAL file.
+     */
     int fclose(FILE* stream) override {
         {
             std::scoped_lock lock(mutex_);
@@ -60,14 +68,18 @@ public:
         }
         return real_file_operations::fclose(stream);
     }
-    // the number of times a file was opened by the name
+    /**
+     * @brief returns the number of times a file was opened by the name.
+     */
     [[nodiscard]] std::size_t open_count(std::string const& name) const {
         std::scoped_lock lock(mutex_);
         auto it = open_counts_.find(name);
         return it == open_counts_.end() ? 0 : it->second;
     }
-    // the number of times a stream opened by the name was closed (counted by the name at the open, even if the file
-    // has been renamed since then)
+    /**
+     * @brief returns the number of times a stream opened by the name was closed (counted by the name at the open,
+     *        even if the file has been renamed since then).
+     */
     [[nodiscard]] std::size_t close_count(std::string const& name) const {
         std::scoped_lock lock(mutex_);
         auto it = close_counts_.find(name);

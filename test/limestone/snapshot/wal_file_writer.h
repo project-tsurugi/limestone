@@ -36,7 +36,15 @@ namespace limestone::testing {
  */
 class wal_file_writer {
 public:
+    /**
+     * @brief creates the file and writes the begin marker of the session.
+     * @param file the file to create
+     * @param epoch the epoch of the session
+     */
     explicit wal_file_writer(const boost::filesystem::path& file, limestone::api::epoch_id_type epoch = 0);
+    /**
+     * @brief calls close().
+     */
     ~wal_file_writer();
 
     wal_file_writer(const wal_file_writer&) = delete;
@@ -44,15 +52,33 @@ public:
     wal_file_writer(wal_file_writer&&) = delete;
     wal_file_writer& operator=(wal_file_writer&&) = delete;
 
+    /**
+     * @brief writes a normal entry.
+     */
     void add_entry(limestone::api::storage_id_type storage_id, std::string_view key, std::string_view value,
                    limestone::api::write_version_type write_version);
+    /**
+     * @brief writes an entry with BLOB references. Writes a normal entry if large_objects is empty.
+     */
     void add_entry(limestone::api::storage_id_type storage_id, std::string_view key, std::string_view value,
                    limestone::api::write_version_type write_version,
                    const std::vector<limestone::api::blob_id_type>& large_objects);
+    /**
+     * @brief writes a remove entry.
+     */
     void remove_entry(limestone::api::storage_id_type storage_id, std::string_view key,
                       limestone::api::write_version_type write_version);
+    /**
+     * @brief writes an add-storage entry.
+     */
     void add_storage(limestone::api::storage_id_type storage_id, limestone::api::write_version_type write_version);
+    /**
+     * @brief writes a remove-storage entry.
+     */
     void remove_storage(limestone::api::storage_id_type storage_id, limestone::api::write_version_type write_version);
+    /**
+     * @brief writes a clear-storage entry.
+     */
     void truncate_storage(limestone::api::storage_id_type storage_id, limestone::api::write_version_type write_version);
 
     /**
