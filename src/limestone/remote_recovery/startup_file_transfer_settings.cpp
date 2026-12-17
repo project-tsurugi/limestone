@@ -15,12 +15,11 @@
  */
 #include <remote_recovery/startup_file_transfer_settings.h>
 
-#include <cerrno>
-#include <cstdlib>
 #include <limits>
 #include <optional>
 
 #include <replication/replication_config_loader.h>
+#include <unsigned_decimal.h>
 
 namespace limestone::internal {
 
@@ -29,13 +28,13 @@ rdma_recovery_io_timeout_parse_result parse_rdma_recovery_io_timeout_ms(std::opt
         return {true, {}, default_rdma_recovery_io_timeout};
     }
     constexpr std::uint64_t max_timeout_ms = std::numeric_limits<std::int32_t>::max();
-    if (text->empty() || text->find_first_not_of("0123456789") != std::string::npos) {
+    unsigned_decimal_parse_result const parsed = parse_unsigned_decimal(*text);
+    if (parsed.status == unsigned_decimal_status::malformed) {
         return {false, "TSURUGI_RDMA_RECOVERY_IO_TIMEOUT_MS is not a valid decimal integer: " + *text,
                 std::chrono::milliseconds{0}};
     }
-    errno = 0;
-    std::uint64_t const timeout_ms = std::strtoull(text->c_str(), nullptr, 10);
-    if (errno == ERANGE || timeout_ms < 1 || timeout_ms > max_timeout_ms) {
+    std::uint64_t const timeout_ms = parsed.value;
+    if (parsed.status == unsigned_decimal_status::out_of_range || timeout_ms < 1 || timeout_ms > max_timeout_ms) {
         return {false,
                 "TSURUGI_RDMA_RECOVERY_IO_TIMEOUT_MS must be 1.." + std::to_string(max_timeout_ms) + ": " + *text,
                 std::chrono::milliseconds{0}};

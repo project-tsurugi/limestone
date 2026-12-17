@@ -15,11 +15,10 @@
  */
 #include <remote_recovery/log_sender_settings.h>
 
-#include <cerrno>
-#include <cstdlib>
 #include <limits>
 
 #include <log_transfer_mode.h>
+#include <unsigned_decimal.h>
 
 namespace limestone::internal {
 
@@ -35,12 +34,12 @@ struct positive_integer_parse_result {
 // environment variable to put in the failure message
 positive_integer_parse_result parse_positive_integer(char const* name, std::string const& text) {
     constexpr std::uint64_t max_value = std::numeric_limits<std::int32_t>::max();
-    if (text.empty() || text.find_first_not_of("0123456789") != std::string::npos) {
+    unsigned_decimal_parse_result const parsed = parse_unsigned_decimal(text);
+    if (parsed.status == unsigned_decimal_status::malformed) {
         return {false, std::string{name} + " is not a valid decimal integer: " + text, 0};
     }
-    errno = 0;
-    std::uint64_t const value = std::strtoull(text.c_str(), nullptr, 10);
-    if (errno == ERANGE || value < 1 || value > max_value) {
+    std::uint64_t const value = parsed.value;
+    if (parsed.status == unsigned_decimal_status::out_of_range || value < 1 || value > max_value) {
         return {false, std::string{name} + " must be 1.." + std::to_string(max_value) + ": " + text, 0};
     }
     return {true, {}, static_cast<std::uint32_t>(value)};

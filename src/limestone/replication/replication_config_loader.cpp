@@ -15,10 +15,10 @@
  */
 #include <replication/replication_config_loader.h>
 
-#include <cerrno>
-#include <cstdlib>
 #include <limits>
 #include <utility>
+
+#include <unsigned_decimal.h>
 
 namespace limestone::replication {
 
@@ -72,18 +72,11 @@ replication_config_parse_result make_replication_config(replication_config_input
 }
 
 std::optional<std::uint64_t> parse_service_id(std::string const& text) {
-    if (text.empty()) {
+    internal::unsigned_decimal_parse_result const parsed = internal::parse_unsigned_decimal(text);
+    if (parsed.status != internal::unsigned_decimal_status::ok) {
         return std::nullopt;
     }
-    if (text.find_first_not_of("0123456789") != std::string::npos) {
-        return std::nullopt;
-    }
-    errno = 0;
-    std::uint64_t const parsed = std::strtoull(text.c_str(), nullptr, 10);
-    if (errno == ERANGE) {
-        return std::nullopt;
-    }
-    return parsed;
+    return parsed.value;
 }
 
 rdma_replication_buffer_size_parse_result parse_rdma_replication_buffer_size_mb(
@@ -94,12 +87,12 @@ rdma_replication_buffer_size_parse_result parse_rdma_replication_buffer_size_mb(
     constexpr std::uint64_t max_size_mb =
         static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max()) / rdma_slots_per_mib;
     std::string const prefix = std::string(rdma_replication_buffer_size_mb_env_name) + " ";
-    if (text->empty() || text->find_first_not_of("0123456789") != std::string::npos) {
+    internal::unsigned_decimal_parse_result const parsed = internal::parse_unsigned_decimal(*text);
+    if (parsed.status == internal::unsigned_decimal_status::malformed) {
         return {false, prefix + "is not a valid decimal integer: " + *text, 0};
     }
-    errno = 0;
-    std::uint64_t const size_mb = std::strtoull(text->c_str(), nullptr, 10);
-    if (errno == ERANGE || size_mb < 1 || size_mb > max_size_mb) {
+    std::uint64_t const size_mb = parsed.value;
+    if (parsed.status == internal::unsigned_decimal_status::out_of_range || size_mb < 1 || size_mb > max_size_mb) {
         return {false, prefix + "must be 1.." + std::to_string(max_size_mb) + ": " + *text, 0};
     }
     return {true, {}, static_cast<std::uint32_t>(size_mb * rdma_slots_per_mib)};
