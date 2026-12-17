@@ -55,6 +55,7 @@ public:
     static constexpr int exit_code_failure = 1;
 
     /**
+     * @brief Creates an instance that holds the settings. The connection is made by run().
      * @param settings the settings.
      */
     explicit log_sender(log_sender_settings settings);
@@ -76,7 +77,10 @@ public:
 private:
     log_sender_settings settings_;
 
-    // Listens for the connection and waits until the starting server disconnects. Returns the exit code
+    /**
+     * @brief Listens for the connection and waits until the starting server disconnects.
+     * @return the exit code of the process
+     */
     [[nodiscard]] int serve() const;
 };
 

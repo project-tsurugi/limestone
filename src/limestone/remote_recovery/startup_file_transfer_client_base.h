@@ -55,6 +55,7 @@ public:
      * @brief Callback that receives one chunk of the listing, which is delivered in chunks.
      *
      * Returning false aborts the listing, and list_files() returns a failure.
+     * It must not throw.
      */
     using entries_callback_type = std::function<bool(std::vector<remote_file_entry> const&)>;
 
@@ -100,6 +101,8 @@ public:
      * @brief Fetches one file.
      *
      * Success means that the whole file has been transferred and its fsync has completed.
+     * The parent directories of the destination that do not exist are created. The parent directory is not
+     * fsynced.
      * If more than max_concurrent_pulls() calls of pull() run at the same time, the excess
      * calls wait for a free slot.
      *

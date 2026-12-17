@@ -28,6 +28,10 @@
 
 namespace {
 
+/**
+ * @brief Writes the usage to the standard error.
+ * @param program_name the name of the executable
+ */
 void show_usage(std::string const& program_name) {
     std::cerr << "Usage: " << program_name << " <logdir>" << std::endl;
     std::cerr << "Note: The environment variable TSURUGI_LOG_TRANSFER_MODE must be set to remote-recovery-rdma."

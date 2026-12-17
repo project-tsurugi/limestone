@@ -47,6 +47,11 @@ namespace {
 // from the disconnection to the return of run()
 constexpr std::chrono::seconds peer_check_interval{1};
 
+/**
+ * @brief Builds the text to log from a failure result of the library.
+ * @param result the result of the library
+ * @return the string with the error code, the side where the error occurred, and the message of the library
+ */
 std::string to_message(rdma::file_transfer::operation_result const& result) {
     std::string message{rdma::file_transfer::to_string_view(result.code())};
     message += " (";
@@ -105,7 +110,6 @@ int log_sender::run() const {
     try {
         lock_fd = manifest::acquire_lock(log_dir);
     } catch (limestone::api::limestone_exception const& e) {
-        // The manifest file does not exist
         LOG_LP(ERROR) << "failed to acquire lock for manifest in directory: " << log_dir.string() << ": " << e.what();
         return exit_code_failure;
     }

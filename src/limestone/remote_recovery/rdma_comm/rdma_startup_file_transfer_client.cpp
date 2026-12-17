@@ -26,8 +26,13 @@ namespace limestone::internal {
 
 namespace {
 
-// Converts a result of the library into a result of the interface. The failure message carries the name of
-// the operation, the error code, and the side where the error occurred
+/**
+ * @brief Converts a result of the library into a result of the interface.
+ * @param operation the name of the operation, put at the head of the failure message
+ * @param result the result of the library
+ * @return the result of the interface. The failure message carries the name of the operation, the error code,
+ *         and the side where the error occurred
+ */
 startup_file_transfer_client_base::operation_result to_operation_result(
         char const* operation, rdma::file_transfer::operation_result const& result) {
     if (result) {
@@ -43,7 +48,11 @@ startup_file_transfer_client_base::operation_result to_operation_result(
     return {false, std::move(message)};
 }
 
-// Converts list entries of the library into entries of the interface. Only the type of the path differs
+/**
+ * @brief Converts list entries of the library into entries of the interface. Only the type of the path differs.
+ * @param library_entries the entries of the library
+ * @return the entries of the interface
+ */
 std::vector<remote_file_entry> to_remote_file_entries(
         std::vector<rdma::file_transfer::file_list_entry> const& library_entries) {
     std::vector<remote_file_entry> entries{};
@@ -80,6 +89,7 @@ startup_file_transfer_client_base::operation_result rdma_startup_file_transfer_c
         return to_operation_result("connect", created.result());
     }
     transporter_ = created.acquire_instance();
+    channel_count_ = transporter_->channel_count();
     return {true, ""};
 }
 
@@ -89,6 +99,11 @@ startup_file_transfer_client_base::operation_result rdma_startup_file_transfer_c
         entries_callback_type const& callback) {
     if (! transporter_) {
         return {false, "list_files failed: not connected"};
+    }
+    // The callback is wrapped in a lambda below, so the check of the library for an empty callback does not
+    // work. It is checked here
+    if (! callback) {
+        return {false, "list_files failed: callback is empty"};
     }
     // Inside the callback of the library, converts the type of the paths and passes the entries to the callback
     // of the caller. list_files() does not call the callback after it returns, so the capture by reference
@@ -116,10 +131,7 @@ startup_file_transfer_client_base::operation_result rdma_startup_file_transfer_c
 }
 
 std::size_t rdma_startup_file_transfer_client::max_concurrent_pulls() const {
-    if (! transporter_) {
-        return 0;
-    }
-    return transporter_->channel_count();
+    return channel_count_;
 }
 
 startup_file_transfer_client_base::operation_result rdma_startup_file_transfer_client::disconnect() {

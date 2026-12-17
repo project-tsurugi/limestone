@@ -31,16 +31,21 @@ namespace limestone::internal {
  *
  * - max_concurrent_pulls() returns 0 before the connection is established. After that, it returns the number
  *   of transfer channels of the source server.
- * - connect() can be called only once.
+ * - connect() cannot be called again after it succeeds.
  * - Operations after disconnect() fail.
  */
 class rdma_startup_file_transfer_client : public startup_file_transfer_client_base {
 public:
     /**
+     * @brief Creates an instance that is not connected yet.
      * @param log_dir the log directory of the starting server. It is the base of local_path of pull().
      * @param settings the connection settings.
      */
     rdma_startup_file_transfer_client(boost::filesystem::path log_dir, startup_file_transfer_settings settings);
+
+    /**
+     * @brief Destroys the instance. Disconnects if it is connected.
+     */
     ~rdma_startup_file_transfer_client() override;
 
     rdma_startup_file_transfer_client(rdma_startup_file_transfer_client const&) = delete;
@@ -67,6 +72,10 @@ private:
     // connect() succeeds, so they read it without a lock. disconnect() only calls shutdown() and does not
     // destroy the instance (another thread may be using it inside an operation)
     std::unique_ptr<rdma::file_transfer::file_transporter> transporter_{};
+
+    // The number of transfer channels of the source server, saved when connect() succeeds. The RDMA library does
+    // not define the value after shutdown(), so it is not asked later
+    std::size_t channel_count_{0};
 };
 
 } // namespace limestone::internal

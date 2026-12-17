@@ -24,14 +24,21 @@ namespace limestone::internal {
 
 namespace {
 
+/**
+ * @brief The result of parse_positive_integer().
+ */
 struct positive_integer_parse_result {
-    bool ok{false};
-    std::string error_message{};
-    std::uint32_t value{0};
+    bool ok{false};                ///< The result of the validation.
+    std::string error_message{};   ///< The reason of the failure. Empty if ok.
+    std::uint32_t value{0};        ///< The parsed value. 0 if not ok.
 };
 
-// Parses a decimal integer that consists only of digits, from 1 to 2147483647. name is the name of the
-// environment variable to put in the failure message
+/**
+ * @brief Parses a decimal integer that consists only of digits, from 1 to 2147483647.
+ * @param name the name of the environment variable, put in the failure message
+ * @param text the string to parse
+ * @return the parsed value, or the reason of the failure
+ */
 positive_integer_parse_result parse_positive_integer(char const* name, std::string const& text) {
     constexpr std::uint64_t max_value = std::numeric_limits<std::int32_t>::max();
     unsigned_decimal_parse_result const parsed = parse_unsigned_decimal(text);
