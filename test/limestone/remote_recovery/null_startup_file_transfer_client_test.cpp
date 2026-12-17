@@ -30,6 +30,7 @@ using limestone::internal::null_startup_file_transfer_client;
 using limestone::internal::remote_file_entry;
 using limestone::internal::startup_file_transfer_client_base;
 
+// connect() fails with a message.
 TEST(null_startup_file_transfer_client_test, connect_fails) {
     null_startup_file_transfer_client client{};
 
@@ -39,6 +40,7 @@ TEST(null_startup_file_transfer_client_test, connect_fails) {
     EXPECT_FALSE(result.error_message.empty());
 }
 
+// list_files() fails with a message without calling the callback.
 TEST(null_startup_file_transfer_client_test, list_files_fails_without_calling_callback) {
     null_startup_file_transfer_client client{};
     bool called = false;
@@ -54,6 +56,7 @@ TEST(null_startup_file_transfer_client_test, list_files_fails_without_calling_ca
     EXPECT_FALSE(called);
 }
 
+// pull() fails with a message.
 TEST(null_startup_file_transfer_client_test, pull_fails) {
     null_startup_file_transfer_client client{};
 
@@ -63,12 +66,14 @@ TEST(null_startup_file_transfer_client_test, pull_fails) {
     EXPECT_FALSE(result.error_message.empty());
 }
 
+// max_concurrent_pulls() returns 0.
 TEST(null_startup_file_transfer_client_test, max_concurrent_pulls_is_zero) {
     null_startup_file_transfer_client client{};
 
     EXPECT_EQ(client.max_concurrent_pulls(), 0U);
 }
 
+// disconnect() succeeds without doing anything.
 TEST(null_startup_file_transfer_client_test, disconnect_succeeds) {
     null_startup_file_transfer_client client{};
 
@@ -78,8 +83,8 @@ TEST(null_startup_file_transfer_client_test, disconnect_succeeds) {
     EXPECT_TRUE(result.error_message.empty());
 }
 
-// Until the RDMA implementation is added, the factory returns the null implementation on a
-// build with RDMA support as well.
+// The factory function returns the null implementation. Until the RDMA implementation is added,
+// it does so on a build with RDMA support as well.
 TEST(null_startup_file_transfer_client_test, factory_returns_null_implementation) {
     std::unique_ptr<startup_file_transfer_client_base> client =
         make_startup_file_transfer_client("/nonexistent/log_dir");
