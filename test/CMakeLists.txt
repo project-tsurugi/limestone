@@ -88,6 +88,7 @@ file(GLOB SRCS
         "limestone/datastore_impl/*.cpp"
         "limestone/epoch/*.cpp"
         "limestone/log/*.cpp"
+        "limestone/remote_recovery/*.cpp"
         "limestone/replication/*.cpp"
         "limestone/snapshot/*.cpp"
         "limestone/sort/*.cpp"

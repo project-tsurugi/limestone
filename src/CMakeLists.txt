@@ -14,6 +14,11 @@ else()
 endif()
 list(APPEND SOURCES ${RDMA_SOURCES})
 
+# Until the RDMA implementation is added, the null implementation is used on a build with
+# RDMA support as well.
+file(GLOB REMOTE_RECOVERY_SOURCES "limestone/remote_recovery/null/*.cpp")
+list(APPEND SOURCES ${REMOTE_RECOVERY_SOURCES})
+
 add_library(${package_name}
         ${SOURCES}
 )
