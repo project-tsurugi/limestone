@@ -20,6 +20,7 @@
 #include <stdexcept>
 #include <future>
 #include <cerrno>
+#include <cstring>
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
@@ -276,14 +277,17 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
         // acquire lock for manifest file
         fd_for_flock_ = manifest::acquire_lock(location_);
         if (fd_for_flock_ == -1) {
-            if (errno == EWOULDBLOCK) {
+            // Saved first: the following steps (building the string, writing the log) may change errno
+            int const lock_errno = errno;
+            if (lock_errno == EWOULDBLOCK) {
                 std::string err_msg = "another process is using the log directory: " + location_.string();
                 LOG(FATAL) << "/:limestone:config:datastore " << err_msg;
                 throw limestone_exception(exception_type::initialization_failure, err_msg);
             }
-            std::string err_msg = "failed to acquire lock for manifest in directory: " + location_.string();
+            std::string err_msg = "failed to acquire lock for manifest in directory: " + location_.string()
+                + ": " + std::strerror(lock_errno);  // NOLINT(concurrency-mt-unsafe)
             LOG(FATAL) << "/:limestone:config:datastore " << err_msg;
-            throw limestone_io_exception(exception_type::initialization_failure, err_msg, errno);
+            throw limestone_io_exception(exception_type::initialization_failure, err_msg, lock_errno);
         }
 
         auto migration_info = internal::check_and_migrate_logdir_format(location_);
