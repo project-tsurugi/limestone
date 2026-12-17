@@ -100,29 +100,52 @@ std::optional<std::string> copy_and_fsync(
     return std::nullopt;
 }
 
-// Collects the regular files in dir in the order of the paths. The paths are made relative to base_dir
-std::vector<remote_file_entry> collect_entries(
-        boost::filesystem::path const& dir, bool recursive, boost::filesystem::path const& base_dir) {
+struct collected_entries {
+    std::string error_message{};              // the reason of the failure; empty on success
     std::vector<remote_file_entry> entries{};
+};
+
+// Collects the regular files in dir in the order of the paths. The paths are made relative to base_dir
+collected_entries collect_entries(
+        boost::filesystem::path const& dir, bool recursive, boost::filesystem::path const& base_dir) {
+    collected_entries collected{};
+    // The given directory itself is also checked. A link fails even if its target is a directory
+    if (! boost::filesystem::is_directory(boost::filesystem::symlink_status(dir))) {
+        collected.error_message = "not a directory: " + dir.string();
+        return collected;
+    }
+    // Adds path to the entries if it is a regular file. If it is neither a regular file nor a directory (a
+    // symbolic link, for example), records the reason of the failure and returns false. The RDMA implementation
+    // fails the whole listing when it finds such an entry
+    auto add_entry = [&collected, &base_dir](boost::filesystem::path const& path) {
+        boost::filesystem::file_status const status = boost::filesystem::symlink_status(path);
+        if (boost::filesystem::is_regular_file(status)) {
+            collected.entries.push_back(
+                {boost::filesystem::relative(path, base_dir), boost::filesystem::file_size(path)});
+            return true;
+        }
+        if (boost::filesystem::is_directory(status)) {
+            return true;
+        }
+        collected.error_message = "neither a regular file nor a directory: " + path.string();
+        return false;
+    };
     if (recursive) {
         for (boost::filesystem::recursive_directory_iterator it{dir}, end{}; it != end; ++it) {
-            if (boost::filesystem::is_regular_file(it->symlink_status())) {
-                entries.push_back({boost::filesystem::relative(it->path(), base_dir),
-                                   boost::filesystem::file_size(it->path())});
+            if (! add_entry(it->path())) {
+                return collected;
             }
         }
     } else {
         for (boost::filesystem::directory_iterator it{dir}, end{}; it != end; ++it) {
-            if (boost::filesystem::is_regular_file(it->symlink_status())) {
-                entries.push_back({boost::filesystem::relative(it->path(), base_dir),
-                                   boost::filesystem::file_size(it->path())});
+            if (! add_entry(it->path())) {
+                return collected;
             }
         }
     }
-    std::sort(entries.begin(), entries.end(), [](remote_file_entry const& a, remote_file_entry const& b) {
-        return a.path < b.path;
-    });
-    return entries;
+    std::sort(collected.entries.begin(), collected.entries.end(),
+        [](remote_file_entry const& a, remote_file_entry const& b) { return a.path < b.path; });
+    return collected;
 }
 
 } // namespace
@@ -288,6 +311,13 @@ startup_file_transfer_client_base::operation_result local_copy_startup_file_tran
     if (failure) {
         return {false, *failure};
     }
+    // As in the RDMA implementation, an empty callback and an empty or absolute remote_dir fail
+    if (! callback) {
+        return {false, "callback is empty"};
+    }
+    if (remote_dir.empty() || remote_dir.is_absolute()) {
+        return {false, "remote_dir must be a relative path: " + remote_dir.string()};
+    }
     boost::filesystem::path const target_dir = source_dir_ / remote_dir;
 
     // Call the callback on a thread other than the calling one. The thread ends within this function
@@ -304,12 +334,16 @@ local_copy_startup_file_transfer_client::list_files_on_internal_thread(
         boost::filesystem::path const& target_dir,
         bool recursive,
         entries_callback_type const& callback) const {
-    std::vector<remote_file_entry> entries{};
+    collected_entries collected{};
     try {
-        entries = collect_entries(target_dir, recursive, source_dir_);
+        collected = collect_entries(target_dir, recursive, source_dir_);
     } catch (boost::filesystem::filesystem_error const& e) {
         return {false, std::string{"listing failed: "} + e.what()};
     }
+    if (! collected.error_message.empty()) {
+        return {false, "listing failed: " + collected.error_message};
+    }
+    std::vector<remote_file_entry> const& entries = collected.entries;
     std::size_t const chunk_size = control_.list_chunk_size();
     for (std::size_t begin = 0; begin < entries.size(); begin += chunk_size) {
         if (disconnected_.load()) {
@@ -359,13 +393,20 @@ startup_file_transfer_client_base::operation_result local_copy_startup_file_tran
     if (failure) {
         return {false, *failure};
     }
+    // As tglogsender does, a file that is not a regular file (a symbolic link included) is not sent
+    boost::filesystem::path const source = source_dir_ / remote_path;
+    boost::system::error_code status_ec{};
+    boost::filesystem::file_status const source_status = boost::filesystem::symlink_status(source, status_ec);
+    if (boost::filesystem::exists(source_status) && ! boost::filesystem::is_regular_file(source_status)) {
+        return {false, "not a regular file: " + source.string()};
+    }
     boost::filesystem::path const destination = log_dir_ / local_path;
     boost::system::error_code ec{};
     boost::filesystem::create_directories(destination.parent_path(), ec);
     if (ec) {
         return {false, "create_directories failed: " + destination.parent_path().string() + ": " + ec.message()};
     }
-    failure = copy_and_fsync(source_dir_ / remote_path, destination);
+    failure = copy_and_fsync(source, destination);
     if (failure) {
         return {false, *failure};
     }

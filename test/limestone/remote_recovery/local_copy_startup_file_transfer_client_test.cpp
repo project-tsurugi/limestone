@@ -25,7 +25,6 @@
 #include <boost/filesystem.hpp>
 #include <gtest/gtest.h>
 
-#include <remote_recovery/null_startup_file_transfer_client.h>
 #include <remote_recovery/startup_file_transfer_client_base.h>
 
 #include "datastore_impl.h"
@@ -33,7 +32,6 @@
 
 namespace limestone::testing {
 
-using limestone::internal::null_startup_file_transfer_client;
 using limestone::internal::remote_file_entry;
 using limestone::internal::startup_file_transfer_client_base;
 
@@ -256,6 +254,73 @@ TEST_F(local_copy_startup_file_transfer_client_test, list_files_fails_when_injec
     EXPECT_EQ(call_count, 0U);
     // A directory that is not the target of the injection succeeds
     EXPECT_EQ(list_all(client_, ".", false).size(), 1U);
+}
+
+// When the listing finds a symbolic link, the whole listing fails, even if the target is a regular file.
+TEST_F(local_copy_startup_file_transfer_client_test, list_files_fails_when_a_symbolic_link_is_found) {
+    write_source_file("pwal_0000", "0123456789");
+    write_source_file("blob/1.blob", "abc");
+    boost::filesystem::create_symlink(source_dir() / "pwal_0000", source_dir() / "blob" / "link");
+    ASSERT_TRUE(client_.connect().success);
+
+    startup_file_transfer_client_base::operation_result flat =
+        client_.list_files("blob", false, [](std::vector<remote_file_entry> const&) { return true; });
+    startup_file_transfer_client_base::operation_result recursive =
+        client_.list_files(".", true, [](std::vector<remote_file_entry> const&) { return true; });
+
+    EXPECT_FALSE(flat.success);
+    EXPECT_NE(flat.error_message.find("neither a regular file nor a directory"), std::string::npos)
+        << flat.error_message;
+    EXPECT_FALSE(recursive.success);
+}
+
+// When remote_dir itself is a symbolic link, the listing fails, even if the target is a directory.
+TEST_F(local_copy_startup_file_transfer_client_test, list_files_fails_when_the_dir_is_a_symbolic_link) {
+    write_source_file("blob/1.blob", "abc");
+    boost::filesystem::create_symlink(source_dir() / "blob", source_dir() / "blob_link");
+    ASSERT_TRUE(client_.connect().success);
+
+    startup_file_transfer_client_base::operation_result result =
+        client_.list_files("blob_link", false, [](std::vector<remote_file_entry> const&) { return true; });
+
+    EXPECT_FALSE(result.success);
+    EXPECT_NE(result.error_message.find("not a directory"), std::string::npos) << result.error_message;
+}
+
+// The listing fails when remote_dir is empty or an absolute path. It also fails when the callback is empty.
+TEST_F(local_copy_startup_file_transfer_client_test, list_files_fails_with_an_invalid_argument) {
+    write_source_file("pwal_0000", "0123456789");
+    ASSERT_TRUE(client_.connect().success);
+
+    startup_file_transfer_client_base::operation_result empty_dir =
+        client_.list_files("", false, [](std::vector<remote_file_entry> const&) { return true; });
+    startup_file_transfer_client_base::operation_result absolute_dir =
+        client_.list_files(source_dir(), false, [](std::vector<remote_file_entry> const&) { return true; });
+    startup_file_transfer_client_base::operation_result empty_callback =
+        client_.list_files(".", false, startup_file_transfer_client_base::entries_callback_type{});
+
+    EXPECT_FALSE(empty_dir.success);
+    EXPECT_NE(empty_dir.error_message.find("remote_dir must be a relative path"), std::string::npos)
+        << empty_dir.error_message;
+    EXPECT_FALSE(absolute_dir.success);
+    EXPECT_NE(absolute_dir.error_message.find("remote_dir must be a relative path"), std::string::npos)
+        << absolute_dir.error_message;
+    EXPECT_FALSE(empty_callback.success);
+    EXPECT_NE(empty_callback.error_message.find("callback is empty"), std::string::npos)
+        << empty_callback.error_message;
+}
+
+// pull of a symbolic link fails even if its target is a regular file, and creates no file.
+TEST_F(local_copy_startup_file_transfer_client_test, pull_fails_for_a_symbolic_link) {
+    write_source_file("pwal_0000", "0123456789");
+    boost::filesystem::create_symlink(source_dir() / "pwal_0000", source_dir() / "link");
+    ASSERT_TRUE(client_.connect().success);
+
+    startup_file_transfer_client_base::operation_result result = client_.pull("link", "link");
+
+    EXPECT_FALSE(result.success);
+    EXPECT_NE(result.error_message.find("not a regular file"), std::string::npos) << result.error_message;
+    EXPECT_FALSE(boost::filesystem::exists(log_dir() / "link"));
 }
 
 // list_files() fails if remote_dir does not exist.

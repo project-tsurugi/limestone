@@ -35,8 +35,8 @@ using limestone::internal::startup_file_transfer_client_base;
 using limestone::internal::startup_file_transfer_settings;
 
 // Tests of what can be verified without a peer (the source server side).
-// The behavior after the connection is established (listing, pull, disconnect) needs the executable of the
-// peer, so it is not verified here
+// The behavior after the connection is established (listing, pull, disconnect) is verified in
+// rdma_startup_file_transfer_scenario_test
 class rdma_startup_file_transfer_client_test : public ::testing::Test {
 protected:
     static constexpr const char* base_location = "/tmp/rdma_startup_file_transfer_client_test";

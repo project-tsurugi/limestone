@@ -18,9 +18,12 @@
 
 #include <array>
 #include <cstdio>
+#include <fstream>
 #include <string>
 
+#include <sys/stat.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
 #include <boost/filesystem.hpp>
 #include <gtest/gtest.h>
@@ -160,15 +163,94 @@ TEST_F(tglogsender_test, fails_when_a_numeric_setting_is_invalid) {
     }
 }
 
-// When the log directory does not exist, it logs the reason and exits with 1, even if the environment
-// variables are valid.
-TEST_F(tglogsender_test, fails_when_the_log_directory_does_not_exist) {
+// Even if the environment variables are valid, when a startup check fails, it logs the reason and exits with 1
+// without proceeding to listening.
+// Each of the following tests verifies, for one check, the text of the reason and that it has not proceeded to
+// listening.
+
+// The log directory does not exist.
+TEST_F(tglogsender_test, fails_before_listening_when_the_log_directory_does_not_exist) {
     command_result result =
         run_tglogsender(valid_environment(), (boost::filesystem::path{base_location} / "missing").string());
 
     EXPECT_EQ(result.exit_code, 1) << result.output;
     EXPECT_NE(result.output.find("log directory does not exist or is not a directory"), std::string::npos)
         << result.output;
+    EXPECT_EQ(result.output.find("waiting for the connection"), std::string::npos) << result.output;
+}
+
+// The path of the log directory is a regular file, not a directory.
+TEST_F(tglogsender_test, fails_before_listening_when_the_log_directory_is_a_regular_file) {
+    boost::filesystem::path const file = boost::filesystem::path{base_location} / "file";
+    { std::ofstream stream{file.string()}; }
+
+    command_result result = run_tglogsender(valid_environment(), file.string());
+
+    EXPECT_EQ(result.exit_code, 1) << result.output;
+    EXPECT_NE(result.output.find("log directory does not exist or is not a directory"), std::string::npos)
+        << result.output;
+    EXPECT_EQ(result.output.find("waiting for the connection"), std::string::npos) << result.output;
+}
+
+// The log directory is not readable.
+TEST_F(tglogsender_test, fails_before_listening_when_the_log_directory_is_not_readable) {
+    if (::geteuid() == 0) {
+        GTEST_SKIP() << "root can read a directory without the permission";
+    }
+    ASSERT_EQ(::chmod(log_dir().c_str(), 0), 0);
+
+    command_result result = run_tglogsender(valid_environment(), log_dir().string());
+    // Restores the permission so that TearDown() can remove the directory
+    ASSERT_EQ(::chmod(log_dir().c_str(), 0700), 0);
+
+    EXPECT_EQ(result.exit_code, 1) << result.output;
+    EXPECT_NE(result.output.find("log directory is not readable"), std::string::npos) << result.output;
+    EXPECT_EQ(result.output.find("waiting for the connection"), std::string::npos) << result.output;
+}
+
+// The log directory has no manifest file.
+TEST_F(tglogsender_test, fails_before_listening_when_the_manifest_does_not_exist) {
+    boost::filesystem::remove(log_dir() / std::string{manifest::file_name});
+
+    command_result result = run_tglogsender(valid_environment(), log_dir().string());
+
+    EXPECT_EQ(result.exit_code, 1) << result.output;
+    EXPECT_NE(result.output.find("failed to acquire lock for manifest in directory"), std::string::npos)
+        << result.output;
+    EXPECT_EQ(result.output.find("waiting for the connection"), std::string::npos) << result.output;
+}
+
+// Another holder has the lock of the manifest file.
+TEST_F(tglogsender_test, fails_before_listening_when_the_manifest_is_locked) {
+    int const lock_fd = manifest::acquire_lock(log_dir());
+    ASSERT_NE(lock_fd, -1);
+
+    command_result result = run_tglogsender(valid_environment(), log_dir().string());
+    ::close(lock_fd);
+
+    EXPECT_EQ(result.exit_code, 1) << result.output;
+    EXPECT_NE(result.output.find("another process is using the log directory"), std::string::npos)
+        << result.output;
+    EXPECT_EQ(result.output.find("waiting for the connection"), std::string::npos) << result.output;
+}
+
+// The manifest file cannot be opened (for a reason other than another holder of the lock).
+TEST_F(tglogsender_test, fails_before_listening_when_the_manifest_cannot_be_opened) {
+    if (::geteuid() == 0) {
+        GTEST_SKIP() << "root can open a file without the permission";
+    }
+    boost::filesystem::path const manifest_path = log_dir() / std::string{manifest::file_name};
+    ASSERT_EQ(::chmod(manifest_path.c_str(), 0), 0);
+
+    command_result result = run_tglogsender(valid_environment(), log_dir().string());
+
+    EXPECT_EQ(result.exit_code, 1) << result.output;
+    EXPECT_NE(result.output.find("failed to acquire lock for manifest in directory"), std::string::npos)
+        << result.output;
+    EXPECT_NE(result.output.find("Permission denied"), std::string::npos) << result.output;
+    EXPECT_EQ(result.output.find("another process is using the log directory"), std::string::npos)
+        << result.output;
+    EXPECT_EQ(result.output.find("waiting for the connection"), std::string::npos) << result.output;
 }
 
 // With valid arguments and environment variables, it proceeds to listening. No handshake daemon is listening,

@@ -214,12 +214,13 @@ protected:
             << "the registration of tglogsender did not reach the server daemon";
     }
 
-    // Starts the peer for tests (the sender) and waits for its registration to the accepting daemon
-    void start_holding_peer() {
+    // Starts the peer for tests (the sender) with channel_count transfer channels, and waits for its registration
+    // to the accepting daemon
+    void start_holding_peer(std::size_t channel_count) {
         holding_peer_ = std::make_unique<daemon_process>(
             std::vector<std::string>{
                 "holding-sender", server_socket_path(), std::to_string(service_id_), source_dir().string(),
-                control_dir().string()},
+                control_dir().string(), std::to_string(channel_count)},
             FILE_TRANSFER_TEST_PEER_BIN);
         ASSERT_TRUE(holding_peer_->started());
         ASSERT_TRUE(holding_peer_->wait_for_log("waiting for the connection"))
@@ -293,7 +294,7 @@ TEST_F(rdma_startup_file_transfer_scenario_test, connects_and_reports_the_channe
     ASSERT_NO_FATAL_FAILURE(start_and_connect());
 
     EXPECT_EQ(client_->max_concurrent_pulls(), sender_channel_count);
-    EXPECT_TRUE(sender_->wait_for_log("connected"));
+    EXPECT_TRUE(sender_->wait_for_log(":serve connected"));
 
     operation_result const second = client_->connect();
     EXPECT_FALSE(second.success);
@@ -336,7 +337,7 @@ TEST_F(rdma_startup_file_transfer_scenario_test, lists_files_with_relative_paths
 }
 
 // A listing of an empty directory succeeds without calling the callback. A listing of a missing directory
-// fails. A listing fails when the callback returns false.
+// fails. A listing fails when the callback returns false. A listing with an empty callback also fails.
 TEST_F(rdma_startup_file_transfer_scenario_test, list_files_handles_empty_missing_and_cancelled) {
     boost::filesystem::create_directories(source_dir() / "empty");
     write_source_file("pwal_0000", "0123456789");
@@ -361,6 +362,11 @@ TEST_F(rdma_startup_file_transfer_scenario_test, list_files_handles_empty_missin
     EXPECT_NE(cancelled.error_message.find("list_files failed: list_files_cancelled (local)"), std::string::npos)
         << cancelled.error_message;
     EXPECT_EQ(cancelled_callback_count, 1U);
+    operation_result const empty_callback =
+        client_->list_files(".", true, startup_file_transfer_client_base::entries_callback_type{});
+    EXPECT_FALSE(empty_callback.success);
+    EXPECT_NE(empty_callback.error_message.find("list_files failed: callback is empty"), std::string::npos)
+        << empty_callback.error_message;
 
     // The connection is usable after a failed listing
     listing const after = list(".", false);
@@ -369,21 +375,22 @@ TEST_F(rdma_startup_file_transfer_scenario_test, list_files_handles_empty_missin
     ASSERT_NO_FATAL_FAILURE(disconnect_and_expect_sender_exit(0));
 }
 
-// pull copies the content of a file as it is. It also copies an empty file, a file in a directory below, and a
-// file larger than the receive buffer (1 MiB). tglogsender logs the number of files sent.
+// pull copies the content of a file as it is, to local_path relative to the log directory. It also copies an
+// empty file, a file in a directory below (creating the parent directories that do not exist), and a file larger
+// than the receive buffer (1 MiB). tglogsender logs the number of files sent.
 TEST_F(rdma_startup_file_transfer_scenario_test, pulls_files_with_identical_content) {
     std::string const large_content = patterned_content(3U * 1024U * 1024U + 123U, 1);
     write_source_file("pwal_0000", "0123456789");
     write_source_file("epoch", "");
     write_source_file("blob/sub/2.blob", "abcde");
     write_source_file("large", large_content);
-    boost::filesystem::create_directories(destination_dir() / "blob" / "sub");
+    ASSERT_FALSE(boost::filesystem::exists(destination_dir() / "blob"));
     ASSERT_NO_FATAL_FAILURE(start_and_connect());
 
-    operation_result const small = client_->pull("pwal_0000", destination_dir() / "pwal_0000");
-    operation_result const empty = client_->pull("epoch", destination_dir() / "epoch");
-    operation_result const nested = client_->pull("blob/sub/2.blob", destination_dir() / "blob" / "sub" / "2.blob");
-    operation_result const large = client_->pull("large", destination_dir() / "large");
+    operation_result const small = client_->pull("pwal_0000", "pwal_0000");
+    operation_result const empty = client_->pull("epoch", "epoch");
+    operation_result const nested = client_->pull("blob/sub/2.blob", "blob/sub/2.blob");
+    operation_result const large = client_->pull("large", "large");
 
     EXPECT_TRUE(small.success) << small.error_message;
     EXPECT_EQ(read_file(destination_dir() / "pwal_0000"), "0123456789");
@@ -403,8 +410,8 @@ TEST_F(rdma_startup_file_transfer_scenario_test, pull_of_a_missing_file_fails) {
     write_source_file("pwal_0000", "0123456789");
     ASSERT_NO_FATAL_FAILURE(start_and_connect());
 
-    operation_result const missing = client_->pull("missing", destination_dir() / "missing");
-    operation_result const after = client_->pull("pwal_0000", destination_dir() / "pwal_0000");
+    operation_result const missing = client_->pull("missing", "missing");
+    operation_result const after = client_->pull("pwal_0000", "pwal_0000");
 
     EXPECT_FALSE(missing.success);
     EXPECT_NE(missing.error_message.find("pull failed: file_read_error (remote)"), std::string::npos)
@@ -416,10 +423,9 @@ TEST_F(rdma_startup_file_transfer_scenario_test, pull_of_a_missing_file_fails) {
     ASSERT_NO_FATAL_FAILURE(disconnect_and_expect_sender_exit(1));
 }
 
-// Pulls from more threads than the number of transfer channels all succeed, and the contents match.
-TEST_F(rdma_startup_file_transfer_scenario_test, pulls_in_parallel_beyond_the_channel_count) {
+// Pulls from many threads at the same time all succeed, and the contents match.
+TEST_F(rdma_startup_file_transfer_scenario_test, pulls_in_parallel_with_identical_content) {
     constexpr std::size_t file_count = 8;
-    ASSERT_GT(file_count, sender_channel_count);
     std::vector<std::string> contents{};
     for (std::size_t i = 0; i < file_count; ++i) {
         contents.push_back(patterned_content(300U * 1024U + i, i));
@@ -431,7 +437,7 @@ TEST_F(rdma_startup_file_transfer_scenario_test, pulls_in_parallel_beyond_the_ch
     for (std::size_t i = 0; i < file_count; ++i) {
         futures.push_back(std::async(std::launch::async, [this, i]() {
             std::string const name = "pwal_" + std::to_string(i);
-            return client_->pull(name, destination_dir() / name);
+            return client_->pull(name, name);
         }));
     }
     for (std::size_t i = 0; i < file_count; ++i) {
@@ -451,9 +457,9 @@ TEST_F(rdma_startup_file_transfer_scenario_test, symbolic_links_are_rejected) {
     boost::filesystem::create_symlink(source_dir() / "links" / "target", source_dir() / "links" / "link");
     ASSERT_NO_FATAL_FAILURE(start_and_connect());
 
-    operation_result const pulled = client_->pull("links/link", destination_dir() / "link");
+    operation_result const pulled = client_->pull("links/link", "link");
     listing const listed = list("links", false);
-    operation_result const target = client_->pull("links/target", destination_dir() / "target");
+    operation_result const target = client_->pull("links/target", "target");
 
     EXPECT_FALSE(pulled.success);
     EXPECT_NE(pulled.error_message.find("pull failed: rejected_by_hook (remote)"), std::string::npos)
@@ -476,7 +482,7 @@ TEST_F(rdma_startup_file_transfer_scenario_test, sender_logs_a_failed_send) {
     boost::filesystem::create_directories(destination_dir() / "existing_dir");
     ASSERT_NO_FATAL_FAILURE(start_and_connect());
 
-    operation_result const result = client_->pull("pwal_0000", destination_dir() / "existing_dir");
+    operation_result const result = client_->pull("pwal_0000", "existing_dir");
 
     EXPECT_FALSE(result.success);
     EXPECT_NE(result.error_message.find("pull failed: file_write_error"), std::string::npos) << result.error_message;
@@ -486,14 +492,16 @@ TEST_F(rdma_startup_file_transfer_scenario_test, sender_logs_a_failed_send) {
 }
 
 // After disconnect(), both listing and pull fail. disconnect() succeeds no matter how many times it is called.
+// max_concurrent_pulls() returns the value at the connection even after the disconnection.
 TEST_F(rdma_startup_file_transfer_scenario_test, operations_after_disconnect_fail) {
     write_source_file("pwal_0000", "0123456789");
     ASSERT_NO_FATAL_FAILURE(start_and_connect());
     ASSERT_NO_FATAL_FAILURE(disconnect_and_expect_sender_exit(0));
 
     listing const listed = list(".", false);
-    operation_result const pulled = client_->pull("pwal_0000", destination_dir() / "pwal_0000");
+    operation_result const pulled = client_->pull("pwal_0000", "pwal_0000");
     operation_result const again = client_->disconnect();
+    EXPECT_EQ(client_->max_concurrent_pulls(), sender_channel_count);
 
     EXPECT_FALSE(listed.result.success);
     EXPECT_NE(listed.result.error_message.find("list_files failed: not_running (local)"), std::string::npos)
@@ -528,6 +536,61 @@ TEST_F(rdma_startup_file_transfer_scenario_test, sender_holds_the_manifest_lock_
     }
 }
 
+// A pull beyond the number of transfer channels does not fail but waits on the sender for a free channel.
+// The peer is an executable for tests with one transfer channel. Three pulls are issued while the first transfer
+// is held in the hook before reading. No pull returns while it is held. After the release, all three succeed.
+TEST_F(rdma_startup_file_transfer_scenario_test, pulls_beyond_the_channel_count_wait_on_the_sender) {
+    constexpr std::size_t file_count = 3;
+    std::vector<std::string> contents{};
+    for (std::size_t i = 0; i < file_count; ++i) {
+        contents.push_back(patterned_content(1000U + i, i));
+        write_source_file("pwal_" + std::to_string(i), contents.back());
+    }
+    { std::ofstream hold{(control_dir() / "hold").string()}; }
+    ASSERT_NO_FATAL_FAILURE(start_holding_peer(1));
+    create_client();
+    operation_result const connected = client_->connect();
+    ASSERT_TRUE(connected.success) << connected.error_message;
+    EXPECT_EQ(client_->max_concurrent_pulls(), 1U);
+
+    std::vector<std::future<operation_result>> futures{};
+    for (std::size_t i = 0; i < file_count; ++i) {
+        futures.push_back(std::async(std::launch::async, [this, i]() {
+            std::string const name = "pwal_" + std::to_string(i);
+            return client_->pull(name, name);
+        }));
+    }
+    // Waits for the peer to enter the hook before reading in the first transfer
+    bool held = false;
+    for (int i = 0; i < 500 && ! held; ++i) {
+        held = boost::filesystem::exists(control_dir() / "held");
+        if (! held) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{10});
+        }
+    }
+    EXPECT_TRUE(held) << "the holding peer did not enter the read hook";
+    // No pull returns even after the time for the other two requests to reach the peer (if a request failed
+    // without waiting, it would return here)
+    std::this_thread::sleep_for(std::chrono::milliseconds{300});
+    for (std::size_t i = 0; i < file_count; ++i) {
+        EXPECT_EQ(futures[i].wait_for(std::chrono::milliseconds{0}), std::future_status::timeout)
+            << "pull " << i << " returned while the only transfer channel is held";
+    }
+
+    boost::filesystem::remove(control_dir() / "hold");
+
+    for (std::size_t i = 0; i < file_count; ++i) {
+        ASSERT_EQ(futures[i].wait_for(std::chrono::seconds{10}), std::future_status::ready) << "pull " << i;
+        operation_result const result = futures[i].get();
+        EXPECT_TRUE(result.success) << "pull " << i << ": " << result.error_message;
+        EXPECT_TRUE(read_file(destination_dir() / ("pwal_" + std::to_string(i))) == contents[i]) << "pull " << i;
+    }
+
+    operation_result const disconnected = client_->disconnect();
+    EXPECT_TRUE(disconnected.success) << disconnected.error_message;
+    EXPECT_TRUE(holding_peer_->wait_exit(sender_exit_timeout)) << "the holding peer did not exit";
+}
+
 // When disconnect() is called in parallel with a pull in progress, the pull returns a failure and disconnect()
 // returns a success.
 // The peer is an executable for tests that holds the transfer in the hook before reading. The test disconnects
@@ -535,13 +598,13 @@ TEST_F(rdma_startup_file_transfer_scenario_test, sender_holds_the_manifest_lock_
 TEST_F(rdma_startup_file_transfer_scenario_test, disconnect_fails_a_pull_in_progress) {
     write_source_file("pwal_0000", "0123456789");
     { std::ofstream hold{(control_dir() / "hold").string()}; }
-    ASSERT_NO_FATAL_FAILURE(start_holding_peer());
+    ASSERT_NO_FATAL_FAILURE(start_holding_peer(4));
     create_client();
     operation_result const connected = client_->connect();
     ASSERT_TRUE(connected.success) << connected.error_message;
 
     std::future<operation_result> pulling = std::async(std::launch::async, [this]() {
-        return client_->pull("pwal_0000", destination_dir() / "pwal_0000");
+        return client_->pull("pwal_0000", "pwal_0000");
     });
     // Waits for the peer to enter the hook before reading
     bool held = false;

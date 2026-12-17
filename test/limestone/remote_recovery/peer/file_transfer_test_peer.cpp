@@ -18,8 +18,9 @@
 //
 // The first argument selects the role.
 //
-// holding-sender <handshake_socket> <service_id> <base_dir> <control_dir>
-//   The accepting side (the sender). It can hold a transfer in the hook before reading. The hook does not
+// holding-sender <handshake_socket> <service_id> <base_dir> <control_dir> <channel_count>
+//   The accepting side (the sender), with channel_count transfer channels. It can hold a transfer in the hook
+//   before reading. The hook does not
 //   return while a file named hold exists in control_dir. On entering the hook, it creates a file named held
 //   in control_dir to tell that it is held.
 //   It exits when the peer disconnects.
@@ -29,6 +30,7 @@
 //   disconnect. The test terminates it with a signal.
 
 #include <chrono>
+#include <csignal>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -38,6 +40,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <sys/prctl.h>
 
 #include <rdma_comm/file_transfer/file_transporter.h>
 #include <rdma_comm/file_transfer/operation_result.h>
@@ -50,7 +54,7 @@ constexpr std::chrono::milliseconds poll_interval{10};
 
 void print_usage() {
     std::cerr << "Usage: file_transfer_test_peer holding-sender <handshake_socket> <service_id> <base_dir>"
-              << " <control_dir>\n";
+              << " <control_dir> <channel_count>\n";
     std::cerr << "       file_transfer_test_peer idle-receiver <handshake_socket> <service_id> <base_dir>\n";
 }
 
@@ -61,6 +65,7 @@ int run_holding_sender(std::vector<std::string> const& args) {
     params.daemon_socket_path = args[2];
     params.service_id = std::strtoull(args[3].c_str(), nullptr, 10);
     params.base_dir = std::filesystem::path{args[4]};
+    params.channel_count = std::strtoull(args[6].c_str(), nullptr, 10);
     params.hooks.read_pre = [&control_dir](std::filesystem::path const&, std::uint64_t, std::uint64_t) noexcept {
         std::error_code ec{};
         if (! std::filesystem::exists(control_dir / "hold", ec)) {
@@ -114,7 +119,10 @@ int run_idle_receiver(std::vector<std::string> const& args) {
 
 int main(int argc, char* argv[]) {
     std::vector<std::string> const args(argv, argv + argc);  // NOLINT(*-pointer-arithmetic)
-    if (args.size() == 6 && args[1] == "holding-sender") {
+    // Keeps this process from remaining when the test process terminates abnormally
+    ::prctl(PR_SET_PDEATHSIG, SIGKILL);  // NOLINT(*-vararg)
+
+    if (args.size() == 7 && args[1] == "holding-sender") {
         return run_holding_sender(args);
     }
     if (args.size() == 5 && args[1] == "idle-receiver") {

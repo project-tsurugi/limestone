@@ -37,9 +37,9 @@ using limestone::internal::log_sender_settings;
 using limestone::internal::manifest;
 using limestone::internal::source_file_check_result;
 
-// Tests of what can be verified without a peer (the starting server side).
-// The behavior after the connection is established (sending files, ending with the disconnection of the peer)
-// is not verified here
+// Tests of check_source_file() and of what run() does without a peer (the starting server side).
+// The failures of the startup checks are verified in tglogsender_test, which can check the output, and the
+// behavior after the connection is established is verified in rdma_startup_file_transfer_scenario_test
 class log_sender_test : public ::testing::Test {
 protected:
     static constexpr const char* base_location = "/tmp/log_sender_test";
@@ -144,73 +144,6 @@ TEST_F(log_sender_test, check_source_file_rejects_a_file_whose_status_cannot_be_
     EXPECT_FALSE(result.ok);
     EXPECT_NE(result.error_message.find("cannot get the status of the file"), std::string::npos)
         << result.error_message;
-}
-
-// run() returns the exit code of a failure when the log directory does not exist.
-TEST_F(log_sender_test, run_fails_when_the_log_directory_does_not_exist) {
-    log_sender sender{settings_without_daemon(boost::filesystem::path{base_location} / "missing")};
-
-    EXPECT_EQ(sender.run(), log_sender::exit_code_failure);
-}
-
-// run() returns the exit code of a failure when the path of the log directory is a regular file, not a
-// directory.
-TEST_F(log_sender_test, run_fails_when_the_log_directory_is_a_regular_file) {
-    boost::filesystem::path const file = boost::filesystem::path{base_location} / "file";
-    write_file(file, "content");
-    log_sender sender{settings_without_daemon(file)};
-
-    EXPECT_EQ(sender.run(), log_sender::exit_code_failure);
-}
-
-// run() returns the exit code of a failure when the log directory is not readable.
-TEST_F(log_sender_test, run_fails_when_the_log_directory_is_not_readable) {
-    if (::geteuid() == 0) {
-        GTEST_SKIP() << "root can read a directory without the permission";
-    }
-    manifest::create_initial(log_dir());
-    ASSERT_EQ(::chmod(log_dir().c_str(), 0), 0);
-    log_sender sender{settings_without_daemon(log_dir())};
-
-    int const exit_code = sender.run();
-    // Restores the permission so that TearDown() can remove the directory
-    ASSERT_EQ(::chmod(log_dir().c_str(), 0700), 0);
-
-    EXPECT_EQ(exit_code, log_sender::exit_code_failure);
-}
-
-// run() returns the exit code of a failure when the log directory has no manifest file.
-TEST_F(log_sender_test, run_fails_when_the_manifest_does_not_exist) {
-    log_sender sender{settings_without_daemon(log_dir())};
-
-    EXPECT_EQ(sender.run(), log_sender::exit_code_failure);
-}
-
-// run() returns the exit code of a failure when another holder has the lock of the manifest file.
-TEST_F(log_sender_test, run_fails_when_the_manifest_is_locked) {
-    manifest::create_initial(log_dir());
-    int const lock_fd = manifest::acquire_lock(log_dir());
-    ASSERT_NE(lock_fd, -1);
-    log_sender sender{settings_without_daemon(log_dir())};
-
-    int const exit_code = sender.run();
-    ::close(lock_fd);
-
-    EXPECT_EQ(exit_code, log_sender::exit_code_failure);
-}
-
-// run() returns the exit code of a failure when the manifest file cannot be opened (for a reason other than
-// another holder of the lock).
-TEST_F(log_sender_test, run_fails_when_the_manifest_cannot_be_opened) {
-    if (::geteuid() == 0) {
-        GTEST_SKIP() << "root can open a file without the permission";
-    }
-    manifest::create_initial(log_dir());
-    boost::filesystem::path const manifest_path = log_dir() / std::string{manifest::file_name};
-    ASSERT_EQ(::chmod(manifest_path.c_str(), 0), 0);
-    log_sender sender{settings_without_daemon(log_dir())};
-
-    EXPECT_EQ(sender.run(), log_sender::exit_code_failure);
 }
 
 // Listening fails when no handshake daemon is listening, and run() returns the exit code of a failure.
