@@ -127,6 +127,25 @@ TEST_F(log_sender_test, check_source_file_rejects_a_missing_file) {
     EXPECT_NE(result.error_message.find("file not found"), std::string::npos) << result.error_message;
 }
 
+// A file is rejected when its status cannot be obtained because the parent directory cannot be searched.
+TEST_F(log_sender_test, check_source_file_rejects_a_file_whose_status_cannot_be_obtained) {
+    if (::geteuid() == 0) {
+        GTEST_SKIP() << "root can search a directory without the permission";
+    }
+    boost::filesystem::path const dir = log_dir() / "blob";
+    boost::filesystem::create_directory(dir);
+    write_file(dir / "1.blob", "content");
+    ASSERT_EQ(::chmod(dir.c_str(), 0), 0);
+
+    source_file_check_result result = check_source_file(dir / "1.blob");
+    // Restores the permission so that TearDown() can remove the directory
+    ASSERT_EQ(::chmod(dir.c_str(), 0700), 0);
+
+    EXPECT_FALSE(result.ok);
+    EXPECT_NE(result.error_message.find("cannot get the status of the file"), std::string::npos)
+        << result.error_message;
+}
+
 // run() returns the exit code of a failure when the log directory does not exist.
 TEST_F(log_sender_test, run_fails_when_the_log_directory_does_not_exist) {
     log_sender sender{settings_without_daemon(boost::filesystem::path{base_location} / "missing")};
@@ -178,6 +197,20 @@ TEST_F(log_sender_test, run_fails_when_the_manifest_is_locked) {
     ::close(lock_fd);
 
     EXPECT_EQ(exit_code, log_sender::exit_code_failure);
+}
+
+// run() returns the exit code of a failure when the manifest file cannot be opened (for a reason other than
+// another holder of the lock).
+TEST_F(log_sender_test, run_fails_when_the_manifest_cannot_be_opened) {
+    if (::geteuid() == 0) {
+        GTEST_SKIP() << "root can open a file without the permission";
+    }
+    manifest::create_initial(log_dir());
+    boost::filesystem::path const manifest_path = log_dir() / std::string{manifest::file_name};
+    ASSERT_EQ(::chmod(manifest_path.c_str(), 0), 0);
+    log_sender sender{settings_without_daemon(log_dir())};
+
+    EXPECT_EQ(sender.run(), log_sender::exit_code_failure);
 }
 
 // Listening fails when no handshake daemon is listening, and run() returns the exit code of a failure.
