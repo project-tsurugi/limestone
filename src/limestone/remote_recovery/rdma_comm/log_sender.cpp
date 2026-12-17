@@ -27,6 +27,7 @@
 #include <thread>
 #include <utility>
 
+#include <fcntl.h>
 #include <unistd.h>
 
 #include <glog/logging.h>
@@ -91,8 +92,9 @@ int log_sender::run() const {
         LOG_LP(ERROR) << "log directory does not exist or is not a directory: " << log_dir.string();
         return exit_code_failure;
     }
-    // Listing needs the read permission and the search permission
-    if (::access(log_dir.c_str(), R_OK | X_OK) != 0) {
+    // Listing needs the read permission and the search permission. AT_EACCESS makes the check use the effective
+    // IDs, which are the ones used when the directory is actually read
+    if (::faccessat(AT_FDCWD, log_dir.c_str(), R_OK | X_OK, AT_EACCESS) != 0) {
         int const error_code = errno;
         LOG_LP(ERROR) << "log directory is not readable: " << log_dir.string() << ": "
                       << std::strerror(error_code);  // NOLINT(concurrency-mt-unsafe)

@@ -20,11 +20,7 @@
 #include <utility>
 #include <vector>
 
-#include <glog/logging.h>
-#include <limestone/logging.h>
 #include <rdma_comm/file_transfer/operation_result.h>
-
-#include "logging_helper.h"
 
 namespace limestone::internal {
 
@@ -64,14 +60,8 @@ rdma_startup_file_transfer_client::rdma_startup_file_transfer_client(
         boost::filesystem::path log_dir, startup_file_transfer_settings settings)
     : log_dir_(std::move(log_dir)), settings_(std::move(settings)) {}
 
-rdma_startup_file_transfer_client::~rdma_startup_file_transfer_client() {
-    if (transporter_) {
-        rdma::file_transfer::operation_result const result = transporter_->shutdown();
-        if (! result) {
-            LOG_LP(WARNING) << to_operation_result("shutdown", result).error_message;
-        }
-    }
-}
+// The file transfer of the RDMA library shuts itself down when it is destroyed
+rdma_startup_file_transfer_client::~rdma_startup_file_transfer_client() = default;
 
 startup_file_transfer_client_base::operation_result rdma_startup_file_transfer_client::connect() {
     if (transporter_) {
