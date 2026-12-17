@@ -19,7 +19,7 @@ target_link_libraries(${test_target}
 
 if(ENABLE_RDMA)
     target_compile_definitions(${test_target} PRIVATE LIMESTONE_ENABLE_RDMA)
-    target_link_libraries(${test_target} PRIVATE rdma_comm rdma_handshake)
+    target_link_libraries(${test_target} PRIVATE rdma_comm rdma_handshake rdma_file_transfer)
 
     find_program(RDMA_HANDSHAKED_EXECUTABLE rdma_handshaked
         HINTS "${rdma_comm_RUNTIME_DIR}/../bin"

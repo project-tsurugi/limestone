@@ -219,7 +219,8 @@ public:
         local_copy_startup_file_transfer_client_factory&&) = delete;
 
     [[nodiscard]] std::unique_ptr<limestone::internal::startup_file_transfer_client_base> create(
-        boost::filesystem::path const& log_dir) override;
+        boost::filesystem::path const& log_dir,
+        limestone::internal::startup_file_transfer_settings const& settings) override;
 
 private:
     boost::filesystem::path source_dir_;

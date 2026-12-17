@@ -157,11 +157,13 @@ void datastore_impl::set_file_operations_for_test(limestone::internal::file_oper
 }
 
 std::unique_ptr<limestone::internal::startup_file_transfer_client_base>
-datastore_impl::create_startup_file_transfer_client(boost::filesystem::path const& log_dir) {
+datastore_impl::create_startup_file_transfer_client(
+    boost::filesystem::path const& log_dir,
+    limestone::internal::startup_file_transfer_settings const& settings) {
     if (startup_file_transfer_client_factory_for_test_ != nullptr) {
-        return startup_file_transfer_client_factory_for_test_->create(log_dir);
+        return startup_file_transfer_client_factory_for_test_->create(log_dir, settings);
     }
-    return limestone::internal::make_startup_file_transfer_client(log_dir);
+    return limestone::internal::make_startup_file_transfer_client(log_dir, settings);
 }
 
 void datastore_impl::set_startup_file_transfer_client_factory_for_test(

@@ -20,6 +20,7 @@
 #include <boost/filesystem.hpp>
 
 #include <remote_recovery/startup_file_transfer_client_base.h>
+#include <remote_recovery/startup_file_transfer_settings.h>
 
 namespace limestone::internal {
 
@@ -40,21 +41,24 @@ public:
     /**
      * @brief Creates a startup_file_transfer_client_base instance.
      * @param log_dir Log directory of the server being started. The base of local_path of pull().
+     * @param settings the connection settings.
      * @return Newly created instance.
      */
     [[nodiscard]] virtual std::unique_ptr<startup_file_transfer_client_base> create(
-        boost::filesystem::path const& log_dir) = 0;
+        boost::filesystem::path const& log_dir, startup_file_transfer_settings const& settings) = 0;
 };
 
 /**
  * @brief Creates a startup_file_transfer_client_base instance.
  *
- * Returns null_startup_file_transfer_client.
+ * Returns rdma_startup_file_transfer_client when built with ENABLE_RDMA=ON,
+ * or null_startup_file_transfer_client when built with ENABLE_RDMA=OFF.
  *
  * @param log_dir Log directory of the server being started. The base of local_path of pull().
+ * @param settings the connection settings.
  * @return Newly created instance.
  */
 std::unique_ptr<startup_file_transfer_client_base> make_startup_file_transfer_client(
-    boost::filesystem::path const& log_dir);
+    boost::filesystem::path const& log_dir, startup_file_transfer_settings const& settings);
 
 } // namespace limestone::internal

@@ -20,7 +20,7 @@
 namespace limestone::internal {
 
 std::unique_ptr<startup_file_transfer_client_base> make_startup_file_transfer_client(
-        boost::filesystem::path const& /*log_dir*/) {
+        boost::filesystem::path const& /*log_dir*/, startup_file_transfer_settings const& /*settings*/) {
     return std::make_unique<null_startup_file_transfer_client>();
 }
 

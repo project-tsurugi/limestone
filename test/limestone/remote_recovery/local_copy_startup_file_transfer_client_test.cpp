@@ -445,7 +445,7 @@ TEST_F(local_copy_startup_file_transfer_client_test, factory_replaces_the_client
         local_copy_startup_file_transfer_client_factory factory{source_dir(), control_};
 
         std::unique_ptr<startup_file_transfer_client_base> client =
-            limestone::api::datastore_impl::create_startup_file_transfer_client(log_dir());
+            limestone::api::datastore_impl::create_startup_file_transfer_client(log_dir(), {});
 
         ASSERT_NE(client, nullptr);
         ASSERT_NE(dynamic_cast<local_copy_startup_file_transfer_client*>(client.get()), nullptr);
@@ -456,7 +456,7 @@ TEST_F(local_copy_startup_file_transfer_client_test, factory_replaces_the_client
 
     // When the factory is destroyed, the default is restored
     std::unique_ptr<startup_file_transfer_client_base> client =
-        limestone::api::datastore_impl::create_startup_file_transfer_client(log_dir());
+        limestone::api::datastore_impl::create_startup_file_transfer_client(log_dir(), {});
 
     ASSERT_NE(client, nullptr);
     EXPECT_EQ(dynamic_cast<local_copy_startup_file_transfer_client*>(client.get()), nullptr);

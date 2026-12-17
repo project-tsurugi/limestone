@@ -5,19 +5,15 @@ file(GLOB SOURCES
         "limestone/locator/*.cpp"
         "limestone/replication/*.cpp"
         "limestone/rdma/*.cpp"
+        "limestone/remote_recovery/*.cpp"
 )
 
 if(ENABLE_RDMA)
-    file(GLOB RDMA_SOURCES "limestone/rdma/rdma_comm/*.cpp")
+    file(GLOB RDMA_SOURCES "limestone/rdma/rdma_comm/*.cpp" "limestone/remote_recovery/rdma_comm/*.cpp")
 else()
-    file(GLOB RDMA_SOURCES "limestone/rdma/null/*.cpp")
+    file(GLOB RDMA_SOURCES "limestone/rdma/null/*.cpp" "limestone/remote_recovery/null/*.cpp")
 endif()
 list(APPEND SOURCES ${RDMA_SOURCES})
-
-# Until the RDMA implementation is added, the null implementation is used on a build with
-# RDMA support as well.
-file(GLOB REMOTE_RECOVERY_SOURCES "limestone/remote_recovery/null/*.cpp")
-list(APPEND SOURCES ${REMOTE_RECOVERY_SOURCES})
 
 add_library(${package_name}
         ${SOURCES}
@@ -44,7 +40,7 @@ target_link_libraries(${package_name}
 
 if(ENABLE_RDMA)
     target_compile_definitions(${package_name} PRIVATE LIMESTONE_ENABLE_RDMA)
-    target_link_libraries(${package_name} PRIVATE rdma_comm rdma_handshake)
+    target_link_libraries(${package_name} PRIVATE rdma_comm rdma_handshake rdma_file_transfer)
 endif()
 
 if (ENABLE_ALTIMETER)
@@ -102,7 +98,7 @@ target_link_libraries(limestone-impl
 
 if(ENABLE_RDMA)
     target_compile_definitions(limestone-impl INTERFACE LIMESTONE_ENABLE_RDMA)
-    target_link_libraries(limestone-impl INTERFACE rdma_comm rdma_handshake)
+    target_link_libraries(limestone-impl INTERFACE rdma_comm rdma_handshake rdma_file_transfer)
 endif()
 
 # utils

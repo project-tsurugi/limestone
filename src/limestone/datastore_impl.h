@@ -141,9 +141,12 @@ public:
 
     /// @brief creates the startup file transfer client
     /// @param log_dir the log directory of the server being started
+    /// @param settings the connection settings
     /// @return the created instance. If a test has replaced the factory, the one created by that factory
     [[nodiscard]] static std::unique_ptr<limestone::internal::startup_file_transfer_client_base>
-    create_startup_file_transfer_client(boost::filesystem::path const& log_dir);
+    create_startup_file_transfer_client(
+        boost::filesystem::path const& log_dir,
+        limestone::internal::startup_file_transfer_settings const& settings);
 
     /// @brief replaces the factory of the startup file transfer client used after this call (test-only)
     /// @param factory the factory to use. It must be valid until the replacement is removed. nullptr restores the

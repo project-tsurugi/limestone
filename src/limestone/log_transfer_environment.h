@@ -30,6 +30,7 @@ struct log_transfer_environment {
     std::optional<std::string> rdma_handshake_socket{}; ///< TSURUGI_RDMA_HANDSHAKE_SOCKET
     std::optional<std::string> rdma_service_id{};       ///< TSURUGI_RDMA_SERVICE_ID
     std::optional<std::string> rdma_replication_buffer_size_mb{}; ///< TSURUGI_RDMA_REPLICATION_BUFFER_SIZE_MB
+    std::optional<std::string> rdma_recovery_io_timeout_ms{}; ///< TSURUGI_RDMA_RECOVERY_IO_TIMEOUT_MS
     std::optional<std::string> tcp_endpoint{};          ///< TSURUGI_TCP_ENDPOINT
     std::optional<std::string> async_session_close{};   ///< REPLICATION_ASYNC_SESSION_CLOSE
     std::optional<std::string> async_group_commit{};    ///< REPLICATION_ASYNC_GROUP_COMMIT

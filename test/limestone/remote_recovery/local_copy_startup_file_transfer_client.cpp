@@ -402,7 +402,8 @@ local_copy_startup_file_transfer_client_factory::~local_copy_startup_file_transf
 }
 
 std::unique_ptr<startup_file_transfer_client_base> local_copy_startup_file_transfer_client_factory::create(
-        boost::filesystem::path const& log_dir) {
+        boost::filesystem::path const& log_dir,
+        limestone::internal::startup_file_transfer_settings const& /*settings*/) {
     return std::make_unique<local_copy_startup_file_transfer_client>(source_dir_, log_dir, control_);
 }
 

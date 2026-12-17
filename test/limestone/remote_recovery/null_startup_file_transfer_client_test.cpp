@@ -13,6 +13,9 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+// The null implementation is compiled only on a build without RDMA support
+#ifndef LIMESTONE_ENABLE_RDMA
+
 #include <memory>
 #include <vector>
 
@@ -83,14 +86,15 @@ TEST(null_startup_file_transfer_client_test, disconnect_succeeds) {
     EXPECT_TRUE(result.error_message.empty());
 }
 
-// The factory function returns the null implementation. Until the RDMA implementation is added,
-// it does so on a build with RDMA support as well.
+// The factory function returns the null implementation on a build without RDMA support.
 TEST(null_startup_file_transfer_client_test, factory_returns_null_implementation) {
     std::unique_ptr<startup_file_transfer_client_base> client =
-        make_startup_file_transfer_client("/nonexistent/log_dir");
+        make_startup_file_transfer_client("/nonexistent/log_dir", {});
 
     ASSERT_NE(client, nullptr);
     EXPECT_NE(dynamic_cast<null_startup_file_transfer_client*>(client.get()), nullptr);
 }
 
 } // namespace limestone::testing
+
+#endif // LIMESTONE_ENABLE_RDMA
