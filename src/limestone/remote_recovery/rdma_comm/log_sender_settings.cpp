@@ -90,7 +90,12 @@ log_sender_settings_parse_result load_log_sender_settings(
     if (! channels.ok) {
         return {false, channels.error_message, {}};
     }
-    return {true, {}, {log_dir, connection.settings, buffer_size.size_mb, channels.channel_count}};
+    log_sender_settings settings{};
+    settings.log_dir = log_dir;
+    settings.connection = connection.settings;
+    settings.buffer_size_mb = buffer_size.size_mb;
+    settings.channel_count = channels.channel_count;
+    return {true, {}, settings};
 }
 
 } // namespace limestone::internal

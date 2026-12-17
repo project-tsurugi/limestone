@@ -136,6 +136,8 @@ int log_sender::serve() {
     params.channel_count = settings_.channel_count;
     // Detects that the starting server terminated abnormally without disconnecting
     params.keepalive_enabled = true;
+    params.keepalive_interval = settings_.keepalive_interval;
+    params.keepalive_ack_timeout = settings_.keepalive_ack_timeout;
     // The hooks are called in parallel from the worker threads of the library. They must not throw
     params.hooks.read_pre = [](std::filesystem::path const& file_path, std::uint64_t, std::uint64_t) noexcept {
         source_file_check_result const checked = check_source_file(boost::filesystem::path{file_path.string()});

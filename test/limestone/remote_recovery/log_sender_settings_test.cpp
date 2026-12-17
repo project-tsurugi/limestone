@@ -127,6 +127,8 @@ TEST(log_sender_settings_test, load_reads_the_required_values_and_uses_the_defau
     EXPECT_EQ(result.settings.connection.io_timeout, std::chrono::milliseconds{60000});
     EXPECT_EQ(result.settings.buffer_size_mb, 64U);
     EXPECT_EQ(result.settings.channel_count, 4U);
+    EXPECT_EQ(result.settings.keepalive_interval, std::chrono::milliseconds{5000});
+    EXPECT_EQ(result.settings.keepalive_ack_timeout, std::chrono::milliseconds{30000});
 }
 
 // The I/O timeout, the size of the receive buffer, and the number of transfer channels are read when given.

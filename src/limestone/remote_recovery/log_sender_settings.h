@@ -15,6 +15,7 @@
  */
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -32,6 +33,12 @@ inline constexpr std::uint32_t default_rdma_recovery_buffer_size_mb = 64;
 /// @brief The default value of the number of transfer channels of the file transfer.
 inline constexpr std::uint32_t default_rdma_recovery_channels = 4;
 
+/// @brief The default value of the interval of sending keepalive echoes.
+inline constexpr std::chrono::milliseconds default_log_sender_keepalive_interval{5000};
+
+/// @brief The default value of the time to wait for the ACK of a keepalive echo.
+inline constexpr std::chrono::milliseconds default_log_sender_keepalive_ack_timeout{30000};
+
 /**
  * @brief The settings of log_sender.
  */
@@ -40,6 +47,11 @@ struct log_sender_settings {
     startup_file_transfer_settings connection{};   ///< The connection settings.
     std::uint32_t buffer_size_mb{default_rdma_recovery_buffer_size_mb};   ///< The size of the receive buffer (MiB).
     std::uint32_t channel_count{default_rdma_recovery_channels};          ///< The number of transfer channels.
+    /// The interval of sending keepalive echoes. Must be greater than 0. Not set from an environment variable.
+    std::chrono::milliseconds keepalive_interval{default_log_sender_keepalive_interval};
+    /// The time to wait for the ACK of a keepalive echo. The starting server is considered gone when the ACK
+    /// does not arrive within this time. Must be greater than 0. Not set from an environment variable.
+    std::chrono::milliseconds keepalive_ack_timeout{default_log_sender_keepalive_ack_timeout};
 };
 
 /**
@@ -104,7 +116,7 @@ struct rdma_recovery_channels_parse_result {
  * - TSURUGI_RDMA_RECOVERY_BUFFER_SIZE_MB: as described in parse_rdma_recovery_buffer_size_mb().
  * - TSURUGI_RDMA_RECOVERY_CHANNELS: as described in parse_rdma_recovery_channels().
  *
- * The log directory is not checked.
+ * The log directory is not checked. The keepalive times are the default values.
  *
  * @param environment the copy of the values of environment variables.
  * @param log_dir the log directory of the source server.
