@@ -29,8 +29,16 @@ if(ENABLE_RDMA)
         RDMA_HANDSHAKED_BIN="${RDMA_HANDSHAKED_EXECUTABLE}"
         TGREPLICA_BIN="$<TARGET_FILE:replica>"
         TGLOGSENDER_BIN="$<TARGET_FILE:logsender>"
+        FILE_TRANSFER_TEST_PEER_BIN="$<TARGET_FILE:file_transfer_test_peer>"
     )
-    add_dependencies(${test_target} logsender)
+
+    # The peer of the file transfer for tests. With the mock RDMA, both ends of a connection must be in
+    # different processes
+    add_executable(file_transfer_test_peer limestone/remote_recovery/peer/file_transfer_test_peer.cpp)
+    target_link_libraries(file_transfer_test_peer PRIVATE rdma_comm rdma_handshake rdma_file_transfer)
+    set_compile_options(file_transfer_test_peer)
+
+    add_dependencies(${test_target} logsender file_transfer_test_peer)
 endif()
 
 if (ENABLE_ALTIMETER)
@@ -51,6 +59,7 @@ set(rdma_stack_serial_tests
         scenario_tcpless_rdma_test
         rdma_sender_test
         replica_server_test
+        rdma_startup_file_transfer_scenario_test
 )
 
 # Create one ctest entry per test source file and run only that file's tests
