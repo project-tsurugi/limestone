@@ -24,6 +24,29 @@
 namespace limestone::internal {
 
 /**
+ * @brief Factory of startup_file_transfer_client_base instances.
+ */
+class startup_file_transfer_client_factory {
+public:
+    startup_file_transfer_client_factory() = default;
+
+    startup_file_transfer_client_factory(startup_file_transfer_client_factory const&) = delete;
+    startup_file_transfer_client_factory& operator=(startup_file_transfer_client_factory const&) = delete;
+    startup_file_transfer_client_factory(startup_file_transfer_client_factory&&) = delete;
+    startup_file_transfer_client_factory& operator=(startup_file_transfer_client_factory&&) = delete;
+
+    virtual ~startup_file_transfer_client_factory() = default;
+
+    /**
+     * @brief Creates a startup_file_transfer_client_base instance.
+     * @param log_dir Log directory of the server being started. The base of local_path of pull().
+     * @return Newly created instance.
+     */
+    [[nodiscard]] virtual std::unique_ptr<startup_file_transfer_client_base> create(
+        boost::filesystem::path const& log_dir) = 0;
+};
+
+/**
  * @brief Creates a startup_file_transfer_client_base instance.
  *
  * Returns null_startup_file_transfer_client.
