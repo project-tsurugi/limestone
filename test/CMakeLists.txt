@@ -28,7 +28,9 @@ if(ENABLE_RDMA)
     target_compile_definitions(${test_target} PRIVATE
         RDMA_HANDSHAKED_BIN="${RDMA_HANDSHAKED_EXECUTABLE}"
         TGREPLICA_BIN="$<TARGET_FILE:replica>"
+        TGLOGSENDER_BIN="$<TARGET_FILE:logsender>"
     )
+    add_dependencies(${test_target} logsender)
 endif()
 
 if (ENABLE_ALTIMETER)

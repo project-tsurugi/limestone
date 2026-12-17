@@ -60,6 +60,12 @@ if(ENABLE_RDMA)
     if(NOT rdma_comm_RUNTIME_LIBRARIES)
         message(FATAL_ERROR "rdma_comm_RUNTIME_LIBRARIES is empty")
     endif()
+    if(NOT DEFINED rdma_file_transfer_RUNTIME_LIBRARIES)
+        message(FATAL_ERROR "rdma_file_transfer_RUNTIME_LIBRARIES is not defined")
+    endif()
+    if(NOT rdma_file_transfer_RUNTIME_LIBRARIES)
+        message(FATAL_ERROR "rdma_file_transfer_RUNTIME_LIBRARIES is empty")
+    endif()
     if(NOT DEFINED rdma_comm_VENDOR_RUNTIME_LIBRARIES)
         message(FATAL_ERROR "rdma_comm_VENDOR_RUNTIME_LIBRARIES is not defined")
     endif()
@@ -68,7 +74,7 @@ if(ENABLE_RDMA)
     endif()
 
     install(
-        FILES ${rdma_comm_RUNTIME_LIBRARIES}
+        FILES ${rdma_comm_RUNTIME_LIBRARIES} ${rdma_file_transfer_RUNTIME_LIBRARIES}
         DESTINATION "${CMAKE_INSTALL_LIBDIR}"
         COMPONENT Runtime
     )
@@ -135,4 +141,25 @@ set_target_properties(replica
 )
 if (INSTALL_EXPERIMENTAL_TOOLS)
     install_custom(replica replica)
+endif()
+
+# log sender command (the source side of the remote recovery). It has only the rdma mode
+if(ENABLE_RDMA)
+    file(GLOB LOGSENDER_SOURCES
+            "limestone/logsender/*.cpp"
+    )
+
+    add_executable(logsender ${LOGSENDER_SOURCES})
+    target_include_directories(logsender
+            PRIVATE ./limestone
+    )
+    target_link_libraries(logsender PRIVATE limestone-impl PRIVATE glog::glog)
+    set_target_properties(logsender
+            PROPERTIES
+                    INSTALL_RPATH "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
+                    RUNTIME_OUTPUT_NAME "tglogsender"
+    )
+    if (INSTALL_EXPERIMENTAL_TOOLS)
+        install_custom(logsender logsender)
+    endif()
 endif()
