@@ -15,6 +15,15 @@ checked=0
 while IFS= read -r file; do
     checked=$((checked + 1))
     base=$(basename "$file" .cpp)
+    # A source whose name does not end with _test.cpp gets no ctest entry
+    # (CMakeLists.txt), so a test written in it is executed by no entry.
+    if [[ "$file" != *_test.cpp ]]; then
+        if grep -nP '^\s*(TYPED_)?TEST(_[FP])?\s*\(' "$file"; then
+            echo "NG: ${file}: a source whose name does not end with _test.cpp must not have tests"
+            status=1
+        fi
+        continue
+    fi
     while IFS= read -r suite; do
         if [ "$suite" != "$base" ]; then
             echo "NG: ${file}: suite name '${suite}' does not match the file name '${base}'"
