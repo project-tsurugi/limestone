@@ -84,7 +84,7 @@ source_file_check_result check_source_file(boost::filesystem::path const& path) 
 
 log_sender::log_sender(log_sender_settings settings) : settings_(std::move(settings)) {}
 
-int log_sender::run() {
+int log_sender::run() const {
     boost::filesystem::path const& log_dir = settings_.log_dir;
     boost::system::error_code ec{};
     if (! boost::filesystem::is_directory(log_dir, ec)) {
@@ -123,7 +123,7 @@ int log_sender::run() {
     return exit_code;
 }
 
-int log_sender::serve() {
+int log_sender::serve() const {
     // Declared before transporter because the hooks refer to it (transporter is destroyed first)
     std::atomic<std::uint64_t> sent_file_count{0};
 

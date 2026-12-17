@@ -71,13 +71,13 @@ public:
      *         server (including its abnormal termination) after the connection is established.
      *         exit_code_failure for a startup error or a failure of listening.
      */
-    [[nodiscard]] int run();
+    [[nodiscard]] int run() const;
 
 private:
     log_sender_settings settings_;
 
     // Listens for the connection and waits until the starting server disconnects. Returns the exit code
-    [[nodiscard]] int serve();
+    [[nodiscard]] int serve() const;
 };
 
 } // namespace limestone::internal
