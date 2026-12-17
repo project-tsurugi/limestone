@@ -38,6 +38,10 @@ log_transfer_environment read_log_transfer_environment() {
     environment.rdma_service_id = read_environment_variable("TSURUGI_RDMA_SERVICE_ID");
     environment.rdma_replication_buffer_size_mb =
         read_environment_variable("TSURUGI_RDMA_REPLICATION_BUFFER_SIZE_MB");
+    environment.rdma_recovery_io_timeout_ms = read_environment_variable("TSURUGI_RDMA_RECOVERY_IO_TIMEOUT_MS");
+    environment.rdma_recovery_buffer_size_mb =
+        read_environment_variable("TSURUGI_RDMA_RECOVERY_BUFFER_SIZE_MB");
+    environment.rdma_recovery_channels = read_environment_variable("TSURUGI_RDMA_RECOVERY_CHANNELS");
     environment.tcp_endpoint = read_environment_variable("TSURUGI_TCP_ENDPOINT");
     environment.async_session_close = read_environment_variable("REPLICATION_ASYNC_SESSION_CLOSE");
     environment.async_group_commit = read_environment_variable("REPLICATION_ASYNC_GROUP_COMMIT");

@@ -26,6 +26,7 @@
 #include "test_root.h"
 #include "internal.h"
 #include "datastore_impl.h"
+#include "manifest.h"
 #include "test_log_transfer_environment.h"
 #include "limestone_exception_helper.h"
 #include "limestone/log/testdata.h"
@@ -376,6 +377,36 @@ TEST_F(datastore_test, corrupted_wal_at_startup_is_reported_as_corrupted) { // N
         EXPECT_NE(std::string(e.what()).find("dblogdir is corrupted"), std::string::npos) << e.what();
     }
     limestone::testing::enable_exception_throwing = false;
+}
+
+// When the manifest file cannot be opened (for a reason other than another process using it), the startup fails
+// with the reason.
+TEST_F(datastore_test, fails_with_the_reason_when_the_manifest_cannot_be_opened) { // NOLINT
+    if (::geteuid() == 0) {
+        GTEST_SKIP() << "root can open a file without the permission";
+    }
+    if (system("rm -rf /tmp/datastore_test") != 0) {
+        std::cerr << "cannot remove directory" << std::endl;
+    }
+    if (system("mkdir -p /tmp/datastore_test/data_location") != 0) {
+        std::cerr << "cannot make directory" << std::endl;
+    }
+    limestone::api::configuration conf{};
+    conf.set_data_location(data_location);
+    {
+        auto ds = std::make_unique<limestone::api::datastore_test>(conf);
+        ds->ready();
+        ds->shutdown();
+    }
+    std::filesystem::path const manifest_path =
+        std::filesystem::path{data_location} / std::string{limestone::internal::manifest::file_name};
+    std::filesystem::permissions(manifest_path, std::filesystem::perms::none);
+
+    ASSERT_DEATH({
+            auto ds = std::make_unique<limestone::api::datastore_test>(conf);
+    }, "failed to acquire lock for manifest in directory: /tmp/datastore_test/data_location: Permission denied");
+
+    std::filesystem::permissions(manifest_path, std::filesystem::perms::owner_all);
 }
 
 TEST_F(datastore_test, prevent_double_start_test) { // NOLINT

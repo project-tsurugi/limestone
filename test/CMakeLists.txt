@@ -19,7 +19,7 @@ target_link_libraries(${test_target}
 
 if(ENABLE_RDMA)
     target_compile_definitions(${test_target} PRIVATE LIMESTONE_ENABLE_RDMA)
-    target_link_libraries(${test_target} PRIVATE rdma_comm rdma_handshake)
+    target_link_libraries(${test_target} PRIVATE rdma_comm rdma_handshake rdma_file_transfer)
 
     find_program(RDMA_HANDSHAKED_EXECUTABLE rdma_handshaked
         HINTS "${rdma_comm_RUNTIME_DIR}/../bin"
@@ -28,7 +28,17 @@ if(ENABLE_RDMA)
     target_compile_definitions(${test_target} PRIVATE
         RDMA_HANDSHAKED_BIN="${RDMA_HANDSHAKED_EXECUTABLE}"
         TGREPLICA_BIN="$<TARGET_FILE:replica>"
+        TGLOGSENDER_BIN="$<TARGET_FILE:logsender>"
+        FILE_TRANSFER_TEST_PEER_BIN="$<TARGET_FILE:file_transfer_test_peer>"
     )
+
+    # The peer of the file transfer for tests. With the mock RDMA, both ends of a connection must be in
+    # different processes
+    add_executable(file_transfer_test_peer limestone/remote_recovery/peer/file_transfer_test_peer.cpp)
+    target_link_libraries(file_transfer_test_peer PRIVATE rdma_comm rdma_handshake rdma_file_transfer)
+    set_compile_options(file_transfer_test_peer)
+
+    add_dependencies(${test_target} logsender file_transfer_test_peer)
 endif()
 
 if (ENABLE_ALTIMETER)
@@ -49,6 +59,7 @@ set(rdma_stack_serial_tests
         scenario_tcpless_rdma_test
         rdma_sender_test
         replica_server_test
+        rdma_startup_file_transfer_scenario_test
 )
 
 # Create one ctest entry per test source file and run only that file's tests
@@ -88,6 +99,7 @@ file(GLOB SRCS
         "limestone/datastore_impl/*.cpp"
         "limestone/epoch/*.cpp"
         "limestone/log/*.cpp"
+        "limestone/remote_recovery/*.cpp"
         "limestone/replication/*.cpp"
         "limestone/snapshot/*.cpp"
         "limestone/sort/*.cpp"
@@ -101,10 +113,11 @@ foreach(file ${SRCS})
         continue()
     endif()
 
-    # replication_test_helper.cpp is a helper source without any test suite, so it is
-    # registered as a source only: an add_test entry for it would match zero tests in
-    # the gtest_filter and pass vacuously without running anything.
-    if("${file}" MATCHES "/replication_test_helper\\.cpp$")
+    # A source whose name does not end with _test.cpp is a helper source without any test
+    # suite, so it is registered as a source only: an add_test entry for it would match zero
+    # tests in the gtest_filter and pass vacuously without running anything. That a helper
+    # source has no test is verified by check_suite_names.sh.
+    if(NOT "${file}" MATCHES "_test\\.cpp$")
         target_sources(${test_target} PRIVATE ${file})
         continue()
     endif()

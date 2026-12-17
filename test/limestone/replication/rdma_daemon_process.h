@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -145,7 +146,9 @@ public:
         if (!wait_exit(default_wait_timeout) && pid_ > 0 && !reaped_) {
             ::kill(pid_, SIGKILL);
             int status{};
-            (void) ::waitpid(pid_, &status, 0);
+            if (::waitpid(pid_, &status, 0) == pid_) {
+                wait_status_ = status;
+            }
             reaped_ = true;
         }
         // The child has been terminated and reaped above, so the reader exits
@@ -195,6 +198,7 @@ public:
             int         status{};
             pid_t const result = ::waitpid(pid_, &status, WNOHANG);
             if (result == pid_) {
+                wait_status_ = status;
                 reaped_ = true;
                 return true;
             }
@@ -204,6 +208,18 @@ public:
             std::this_thread::sleep_for(std::chrono::milliseconds{20});
         }
         return false;
+    }
+
+    /**
+     * @brief Returns the exit code of the child process.
+     * @return The exit code; std::nullopt before wait_exit() has confirmed the exit, or when the child process
+     *         was terminated by a signal.
+     */
+    [[nodiscard]] std::optional<int> exit_code() const noexcept {
+        if (!wait_status_.has_value() || !WIFEXITED(*wait_status_)) {
+            return std::nullopt;
+        }
+        return WEXITSTATUS(*wait_status_);
     }
 
 private:
@@ -265,6 +281,7 @@ private:
     std::vector<std::string> lines_;
     bool                     eof_{false};
     bool                     reaped_{false};
+    std::optional<int>       wait_status_{};
 };
 
 } // namespace limestone::testing

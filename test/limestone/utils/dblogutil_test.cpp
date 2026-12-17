@@ -15,6 +15,9 @@
  */
 #include <algorithm>
 #include <sstream>
+
+#include <unistd.h>
+
 #include <limestone/logging.h>
 
 #include <boost/filesystem.hpp>
@@ -315,6 +318,45 @@ TEST_F(dblogutil_test, inspect_allzero) {
     auto [rc, out] = inspect("pwal_0000", data_allzero);
     EXPECT_EQ(rc, 1 << 8);
     EXPECT_NE(out.find("\n" "status: auto-repairable"), out.npos);
+}
+
+// When another holder has the lock of the manifest file, it reports that the log directory is in use by another
+// process, and exits with 64.
+TEST_F(dblogutil_test, repair_reports_a_log_directory_in_use) {
+    boost::filesystem::path dir{location};
+    create_file(dir / "epoch", epoch_0x100_str);
+    create_file(dir / std::string(manifest::file_name), data_manifest());
+    create_file(dir / "pwal_0000", data_normal);
+    int const lock_fd = manifest::acquire_lock(dir);
+    ASSERT_NE(lock_fd, -1);
+
+    std::string out;
+    int rc = invoke(UTIL_COMMAND " repair " + dir.string() + " 2>&1", out);
+    ::close(lock_fd);
+
+    EXPECT_EQ(rc, 64 << 8);
+    EXPECT_TRUE(contains(out, "is already in use by another process"));
+}
+
+// When the manifest file cannot be opened (for a reason other than being in use), it reports the reason of the
+// failure instead of "in use", and exits with 64.
+TEST_F(dblogutil_test, repair_reports_the_reason_when_the_manifest_cannot_be_opened) {
+    if (::geteuid() == 0) {
+        GTEST_SKIP() << "root can open a file without the permission";
+    }
+    boost::filesystem::path dir{location};
+    create_file(dir / "epoch", epoch_0x100_str);
+    create_file(dir / std::string(manifest::file_name), data_manifest());
+    create_file(dir / "pwal_0000", data_normal);
+    boost::filesystem::permissions(dir / std::string(manifest::file_name), boost::filesystem::no_perms);
+
+    std::string out;
+    int rc = invoke(UTIL_COMMAND " repair " + dir.string() + " 2>&1", out);
+
+    EXPECT_EQ(rc, 64 << 8);
+    EXPECT_TRUE(contains(out, "Failed to acquire the lock of the manifest file"));
+    EXPECT_TRUE(contains(out, "Permission denied"));
+    EXPECT_FALSE(contains(out, "is already in use by another process"));
 }
 
 // repair with --thread_num below 1 exits with code 64 without starting the processing (no thread of the scan would

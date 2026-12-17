@@ -5,12 +5,13 @@ file(GLOB SOURCES
         "limestone/locator/*.cpp"
         "limestone/replication/*.cpp"
         "limestone/rdma/*.cpp"
+        "limestone/remote_recovery/*.cpp"
 )
 
 if(ENABLE_RDMA)
-    file(GLOB RDMA_SOURCES "limestone/rdma/rdma_comm/*.cpp")
+    file(GLOB RDMA_SOURCES "limestone/rdma/rdma_comm/*.cpp" "limestone/remote_recovery/rdma_comm/*.cpp")
 else()
-    file(GLOB RDMA_SOURCES "limestone/rdma/null/*.cpp")
+    file(GLOB RDMA_SOURCES "limestone/rdma/null/*.cpp" "limestone/remote_recovery/null/*.cpp")
 endif()
 list(APPEND SOURCES ${RDMA_SOURCES})
 
@@ -39,7 +40,7 @@ target_link_libraries(${package_name}
 
 if(ENABLE_RDMA)
     target_compile_definitions(${package_name} PRIVATE LIMESTONE_ENABLE_RDMA)
-    target_link_libraries(${package_name} PRIVATE rdma_comm rdma_handshake)
+    target_link_libraries(${package_name} PRIVATE rdma_comm rdma_handshake rdma_file_transfer)
 endif()
 
 if (ENABLE_ALTIMETER)
@@ -59,6 +60,12 @@ if(ENABLE_RDMA)
     if(NOT rdma_comm_RUNTIME_LIBRARIES)
         message(FATAL_ERROR "rdma_comm_RUNTIME_LIBRARIES is empty")
     endif()
+    if(NOT DEFINED rdma_file_transfer_RUNTIME_LIBRARIES)
+        message(FATAL_ERROR "rdma_file_transfer_RUNTIME_LIBRARIES is not defined")
+    endif()
+    if(NOT rdma_file_transfer_RUNTIME_LIBRARIES)
+        message(FATAL_ERROR "rdma_file_transfer_RUNTIME_LIBRARIES is empty")
+    endif()
     if(NOT DEFINED rdma_comm_VENDOR_RUNTIME_LIBRARIES)
         message(FATAL_ERROR "rdma_comm_VENDOR_RUNTIME_LIBRARIES is not defined")
     endif()
@@ -67,7 +74,7 @@ if(ENABLE_RDMA)
     endif()
 
     install(
-        FILES ${rdma_comm_RUNTIME_LIBRARIES}
+        FILES ${rdma_comm_RUNTIME_LIBRARIES} ${rdma_file_transfer_RUNTIME_LIBRARIES}
         DESTINATION "${CMAKE_INSTALL_LIBDIR}"
         COMPONENT Runtime
     )
@@ -97,7 +104,7 @@ target_link_libraries(limestone-impl
 
 if(ENABLE_RDMA)
     target_compile_definitions(limestone-impl INTERFACE LIMESTONE_ENABLE_RDMA)
-    target_link_libraries(limestone-impl INTERFACE rdma_comm rdma_handshake)
+    target_link_libraries(limestone-impl INTERFACE rdma_comm rdma_handshake rdma_file_transfer)
 endif()
 
 # utils
@@ -134,4 +141,25 @@ set_target_properties(replica
 )
 if (INSTALL_EXPERIMENTAL_TOOLS)
     install_custom(replica replica)
+endif()
+
+# log sender command (the source side of the remote recovery). It has only the rdma mode
+if(ENABLE_RDMA)
+    file(GLOB LOGSENDER_SOURCES
+            "limestone/logsender/*.cpp"
+    )
+
+    add_executable(logsender ${LOGSENDER_SOURCES})
+    target_include_directories(logsender
+            PRIVATE ./limestone
+    )
+    target_link_libraries(logsender PRIVATE limestone-impl PRIVATE glog::glog)
+    set_target_properties(logsender
+            PROPERTIES
+                    INSTALL_RPATH "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
+                    RUNTIME_OUTPUT_NAME "tglogsender"
+    )
+    if (INSTALL_EXPERIMENTAL_TOOLS)
+        install_custom(logsender logsender)
+    endif()
 endif()

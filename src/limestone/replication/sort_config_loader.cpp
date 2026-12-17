@@ -15,11 +15,12 @@
  */
 #include "replication/sort_config_loader.h"
 
-#include <cerrno>
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
 #include <utility>
+
+#include "unsigned_decimal.h"
 
 namespace limestone::replication {
 
@@ -36,15 +37,11 @@ constexpr const char* merge_fanin_env_name = "LIMESTONE_SORT_MERGE_FANIN";
  * @return the value, or nullopt if the form is wrong or the value does not fit in uint64
  */
 std::optional<std::uint64_t> parse_unsigned(const std::string& text) {
-    if (text.empty() || text.find_first_not_of("0123456789") != std::string::npos) {
+    const internal::unsigned_decimal_parse_result parsed = internal::parse_unsigned_decimal(text);
+    if (parsed.status != internal::unsigned_decimal_status::ok) {
         return std::nullopt;
     }
-    errno = 0;
-    const std::uint64_t parsed = std::strtoull(text.c_str(), nullptr, 10);
-    if (errno == ERANGE) {
-        return std::nullopt;
-    }
-    return parsed;
+    return parsed.value;
 }
 
 /**

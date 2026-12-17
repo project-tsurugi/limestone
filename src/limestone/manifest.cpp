@@ -16,6 +16,8 @@
 
 #include "manifest.h"
 
+#include <cerrno>
+
 #include <fcntl.h>
 #include <glog/logging.h>
 #include <sys/file.h>
@@ -114,7 +116,11 @@ int manifest::acquire_lock(const boost::filesystem::path& logdir, file_operation
     }
 
     if (ops.flock(fd, LOCK_EX | LOCK_NB) == -1) {
+        // The caller tells the reason of the failure by errno. close() may change errno even when it succeeds,
+        // so the errno of flock() is kept
+        int const flock_errno = errno;
         ops.close(fd);
+        errno = flock_errno;
         return -1;
     }
     VLOG_LP(log_info) << "acquired lock on manifest file: " << manifest_path.string();

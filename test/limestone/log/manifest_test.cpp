@@ -293,6 +293,33 @@ TEST_F(manifest_test, acquire_lock_close_fails_after_flock_fail) {
     EXPECT_EQ(ret, -1);
 }
 
+// Stub for the case where flock() fails with EWOULDBLOCK and the following close() succeeds but changes errno
+class errno_clobbering_file_ops : public real_file_operations {
+public:
+    int flock(int, int) override {
+        errno = EWOULDBLOCK;
+        return -1;
+    }
+    int close(int fd) override {
+        int const ret = real_file_operations::close(fd);
+        errno = EIO;
+        return ret;
+    }
+};
+
+// The errno of flock() reaches the caller even if close() after the failure of flock() changes errno.
+TEST_F(manifest_test, acquire_lock_keeps_the_errno_of_flock_across_close) {
+    manifest::create_initial(logdir);
+    errno_clobbering_file_ops ops;
+
+    errno = 0;
+    int ret = manifest::acquire_lock(logdir, ops);
+    int const errno_after = errno;
+
+    EXPECT_EQ(ret, -1);
+    EXPECT_EQ(errno_after, EWOULDBLOCK);
+}
+
 // Tests for is_supported_version()
 TEST_F(manifest_test, is_supported_version_returns_supported_version) {
     // Create a manifest file with persistent_format_version = 3

@@ -17,6 +17,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <cerrno>
+#include <cstring>
 #include <iostream>
 #include <set>
 #include <string>
@@ -699,8 +701,15 @@ int main(char *dir, subcommand mode) {  // NOLINT
     try {
         int lock_fd = manifest::acquire_lock(p);
         if (lock_fd == -1) {
-            LOG(ERROR) << "Log directory " << p
-                       << " is already in use by another process. Operation aborted.";
+            int const lock_errno = errno;
+            if (lock_errno == EWOULDBLOCK) {
+                LOG(ERROR) << "Log directory " << p
+                           << " is already in use by another process. Operation aborted.";
+            } else {
+                LOG(ERROR) << "Failed to acquire the lock of the manifest file in log directory " << p << ": "
+                           << std::strerror(lock_errno)  // NOLINT(concurrency-mt-unsafe)
+                           << ". Operation aborted.";
+            }
             log_and_exit(64);
         }
         // The migration rewrites files, so it is performed after confirming that the lock is acquired

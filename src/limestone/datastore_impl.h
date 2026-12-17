@@ -52,6 +52,8 @@
 #include <rdma/rdma_receiver_base.h>
 #include <rdma/rdma_send_stream_base.h>
 #include <rdma/rdma_sender_base.h>
+#include <remote_recovery/startup_file_transfer_client_base.h>
+#include <remote_recovery/startup_file_transfer_client_factory.h>
 
 namespace limestone::api {
 
@@ -136,6 +138,21 @@ public:
     ///        (reading the environment variables)
     static void set_log_transfer_environment_for_test(
         limestone::internal::log_transfer_environment const* environment) noexcept;
+
+    /// @brief creates the startup file transfer client
+    /// @param log_dir the log directory of the server being started
+    /// @param settings the connection settings
+    /// @return the created instance. If a test has replaced the factory, the one created by that factory
+    [[nodiscard]] static std::unique_ptr<limestone::internal::startup_file_transfer_client_base>
+    create_startup_file_transfer_client(
+        boost::filesystem::path const& log_dir,
+        limestone::internal::startup_file_transfer_settings const& settings);
+
+    /// @brief replaces the factory of the startup file transfer client used after this call (test-only)
+    /// @param factory the factory to use. It must be valid until the replacement is removed. nullptr restores the
+    ///        default (make_startup_file_transfer_client())
+    static void set_startup_file_transfer_client_factory_for_test(
+        limestone::internal::startup_file_transfer_client_factory* factory) noexcept;
 
     /// @brief sets the settings of the sort other than the threads. The datastore sets the checked values at its
     ///        construction
@@ -751,6 +768,11 @@ private:
 
     // Guards log_channels_ and log_channel_id_ during registration.
     std::mutex mtx_channel_{};
+
+    // The factory of the startup file transfer client that a test has set. nullptr if it is not replaced
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+    static inline limestone::internal::startup_file_transfer_client_factory*
+        startup_file_transfer_client_factory_for_test_ = nullptr;
 
     // The copy of the values of the environment variables. If a test has replaced it, its content is used. This is
     // the only place that reads the environment variables.

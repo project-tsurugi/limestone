@@ -156,6 +156,21 @@ void datastore_impl::set_file_operations_for_test(limestone::internal::file_oper
     file_ops_for_test_ = ops;
 }
 
+std::unique_ptr<limestone::internal::startup_file_transfer_client_base>
+datastore_impl::create_startup_file_transfer_client(
+    boost::filesystem::path const& log_dir,
+    limestone::internal::startup_file_transfer_settings const& settings) {
+    if (startup_file_transfer_client_factory_for_test_ != nullptr) {
+        return startup_file_transfer_client_factory_for_test_->create(log_dir, settings);
+    }
+    return limestone::internal::make_startup_file_transfer_client(log_dir, settings);
+}
+
+void datastore_impl::set_startup_file_transfer_client_factory_for_test(
+    limestone::internal::startup_file_transfer_client_factory* factory) noexcept {
+    startup_file_transfer_client_factory_for_test_ = factory;
+}
+
 void datastore_impl::set_sort_settings(std::size_t arena_size_bytes, std::size_t merge_fanin,
                                        boost::filesystem::path work_dir_parent) noexcept {
     sort_arena_size_bytes_ = arena_size_bytes;
