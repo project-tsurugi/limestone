@@ -29,8 +29,8 @@
 |---|---|---|---|
 | R9 | 環境変数の改名と、モードの環境変数の導入 (完了。PR #162) | feat/instant-recovery-r9-env-vars | なし (着手は R6 の後) |
 | R7 | サービス I/F、rdma モードの実装、tglogsender (完了。PR #164) | feat/instant-recovery-r7-file-transfer | R9、R6 |
-| R8a | マーカーファイル、wal_sorter::scan() (順 5・6) | feat/instant-recovery-r8a-marker-and-scan | R7 |
-| R8b | remote_recovery、起動処理への組み込み、転送完了待ち API、結合確認 (順 7〜10) | (未定) | R8a |
+| R8a | マーカーファイル、wal_sorter::scan() (順 5・6) (完了。PR #165) | feat/instant-recovery-r8a-marker-and-scan | R7 |
+| R8b | remote_recovery、起動処理への組み込み、転送完了待ち API、結合確認 (順 7〜10) | feat/instant-recovery-r8b-startup | R8a |
 
 ## ステップ
 
@@ -200,7 +200,7 @@ clang-tidy は警告 0 件 (99 ファイル)。変更した行のカバレッジ
       メモ (2026-12-21): tgreplica は、datastore のコンストラクタを通るので、個別の変更とテストはない。
       remote-recovery-rdma モードの起動を失敗にする一時的な扱いは、そのまま残した (外すのは R8b)。
 
-#### 6. wal_sorter::scan() [~]
+#### 6. wal_sorter::scan() [x]
 
 - [x] 8-6-1 wal_sorter::scan() に、ファイルのキューを受け取る形を足す (4.3 節)。既存の形は残す。
       単独のコミット。
@@ -212,7 +212,7 @@ clang-tidy は警告 0 件 (99 ファイル)。変更した行のカバレッジ
       dblog_scan の、キューを受けない scan_pwal_files_for_compaction() は、プロダクトコードから呼ばれなくなったが、
       残している。
 
-- [ ] 8-6-2 節目 (R8a): フルスイート (build/、build-rdma/)。clang-tidy。変更した行のカバレッジの確認。PR。
+- [x] 8-6-2 節目 (R8a): フルスイート (build/、build-rdma/)。clang-tidy。変更した行のカバレッジの確認。PR。
       結果 (2026-12-21): フルスイートは、build/ と build-rdma/ のどちらも、145 件すべて通った。clang-tidy は、
       CI 相当 (RDMA 無効の構成) で警告 0 件 (104 ファイル)。RDMA 有効のときだけコンパイルする log_sender.cpp は、
       ローカルの clang-tidy で解析して、指摘 0 件。変更した行のカバレッジは、足した行のうち実行できる 79 行の
@@ -230,9 +230,9 @@ clang-tidy は警告 0 件 (99 ファイル)。変更した行のカバレッジ
       R8b への申し送り: キューを受ける scan() が失敗したとき、キューが abort されているとは限らない。走査の
       失敗を受けた側が、必ずキューを abort する。マーカーファイルの検査は、ロックの取得より前にあるので、検査の
       後に、別のプロセスがリモートからのリカバリを始める窓が残る。通常の起動との排他が要るかを、R8b で決める。
-      残り: PR。
+      メモ (2026-12-21): PR #165 を、統合ブランチへ squash merge した (fc502c8)。
 
-#### 7. remote_recovery クラス [ ]
+#### 7. remote_recovery クラス [~]
 
 - [ ] 8-7-1 一覧の分類と、転送対象の確定、空き容量の確認 (4.3 節の表の 3・7、申し送り 3・5)。
       完了の条件: 種別ごとの扱い、カタログに登録されたファイルの欠落、起点の側のマーカーファイル、
@@ -292,6 +292,7 @@ clang-tidy は警告 0 件 (99 ファイル)。変更した行のカバレッジ
 ### 最後に [ ]
 
 - [ ] 設計メモ 9 節の申し送り (上位の変更など) が、別のタスクに引き継がれていることを確かめる。
+- [ ] R6〜R9 の実装からの申し送りが、別のタスクに引き継がれていることを確かめる。
 - [ ] 統合ブランチへ master を取り込む (それまでに master へ入った変更を、マージの前に取り込んで確かめる)。
 - [ ] 本ファイルを削除する。
 - [ ] master へマージする (その前に、Tsurugi Issue を作る)。方法は、基本は squash merge で、マージの前に決める。
