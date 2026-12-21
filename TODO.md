@@ -28,8 +28,8 @@
 | PR | 内容 | ブランチ | 依存 |
 |---|---|---|---|
 | R9 | 環境変数の改名と、モードの環境変数の導入 (完了。PR #162) | feat/instant-recovery-r9-env-vars | なし (着手は R6 の後) |
-| R7 | サービス I/F、rdma モードの実装、tglogsender | (未定) | R9、R6 |
-| R8a | マーカーファイル、wal_sorter::scan() (順 5・6) | (未定) | R7 |
+| R7 | サービス I/F、rdma モードの実装、tglogsender (完了。PR #164) | feat/instant-recovery-r7-file-transfer | R9、R6 |
+| R8a | マーカーファイル、wal_sorter::scan() (順 5・6) | feat/instant-recovery-r8a-marker-and-scan | R7 |
 | R8b | remote_recovery、起動処理への組み込み、転送完了待ち API、結合確認 (順 7〜10) | (未定) | R8a |
 
 ## ステップ
@@ -108,7 +108,7 @@ clang-tidy は警告 0 件 (99 ファイル)。変更した行のカバレッジ
 メモ (2026-12-15): PR #162 を、統合ブランチへ squash merge した (305e414)。レビューの指摘への対応 (R9-5b) の後、
 フルスイートは、build/ と build-rdma/ のどちらも 137 件すべて通り、clang-tidy は警告 0 件だった。
 
-### R7. サービス I/F、rdma モードの実装、tglogsender [ ]
+### R7. サービス I/F、rdma モードの実装、tglogsender [x]
 
 設計メモ 4.2 節、4.9 節、7 節の順 4。置く場所は src/limestone/remote_recovery/。
 
@@ -161,7 +161,7 @@ clang-tidy は警告 0 件 (99 ファイル)。変更した行のカバレッジ
       一覧を別の変数 (rdma_file_transfer_RUNTIME_LIBRARIES) で公開する。limestone は、既存の変数の一覧と
       あわせて、インストール先へ写す。変数が未定義なら、cmake の実行がエラーで止まる。
       決めたこと: インストールは、tgreplica と同じく、INSTALL_EXPERIMENTAL_TOOLS が ON のときだけ。
-- [ ] R7-6 節目: フルスイート (build/、build-rdma/)。clang-tidy。変更した行のカバレッジの確認。PR。
+- [x] R7-6 節目: フルスイート (build/、build-rdma/)。clang-tidy。変更した行のカバレッジの確認。PR。
       RDMA 有効のビルドは、ファイル転送の分の一覧の変数を公開する版の RDMA ライブラリが要る (それより
       古い版では、cmake の実行がエラーで止まる)。その版は、RDMA ライブラリの master に入っている
       (2026-12-17)。
@@ -180,17 +180,21 @@ clang-tidy は警告 0 件 (99 ファイル)。変更した行のカバレッジ
       マニフェストファイルのロックの失敗の理由の伝え方を直した (errno の保持、tglogutil の文言)。
       対応の後に、フルスイート (build/ と build-rdma/ のどちらも 144 件) と clang-tidy (警告 0 件) を確かめた。
       R8 への申し送り: pull は、親のディレクトリの fsync を行わない。ディレクトリの永続化は、R8 で決める。
-      残り: PR。
+      メモ (2026-12-17): PR #164 を、統合ブランチへ squash merge した (f57234d)。
 
-### R8. 起動処理 [ ]
+### R8. 起動処理 [~]
 
 設計メモ 4.3〜4.8 節、7 節の順 5〜10。単体のテストは、テスト用の実装 (R7-2) で書く。rdma モードの実装では、
 流れを通すテストだけを書く。テスト項目は、設計メモ 6 節と申し送り 11。
 
-#### 5. マーカーファイル [ ]
+#### 5. マーカーファイル [~]
 
-- [ ] 8-5-1 remote_recovery_marker クラス (作成、削除、検査、ファイル名の定数。4.8 節、申し送り 8)。
+- [x] 8-5-1 remote_recovery_marker クラス (作成、削除、検査、ファイル名の定数。4.8 節、申し送り 8)。
       完了の条件: クラスの単体テスト。
+      メモ (2026-12-21): 決めたこと。排他の作成は、fopen() の "wx" で行う (file_operations を変えない)。
+      検査の関数 (verify_absent) は、マーカーファイルがあれば例外を投げ、ログは書かない。メッセージは
+      クラスが作り、入口が、それぞれの動作 (abort、エラーを出して終了) に変える。ログディレクトリがないときは、
+      何もせずに戻る。削除は、ファイルがなければ失敗にする。
 - [ ] 8-5-2 検査の組み込み: datastore のコンストラクタ、dblogutil の main()、tglogsender の起動時 (4.8 節)。
       完了の条件: マーカーファイルがあると、それぞれの起動が失敗する。ないときの既存のテストが通る。
 
