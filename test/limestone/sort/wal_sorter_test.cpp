@@ -14,8 +14,10 @@
  * limitations under the License.
  */
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <fstream>
+#include <future>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -29,6 +31,7 @@
 #include <limestone/api/limestone_exception.h>
 
 #include "dblog_scan.h"
+#include "input_file_queue.h"
 #include "limestone/log/log_entry_bytes.h"
 #include "log_entry/log_entry_format.h"
 #include "sort/sorting_directory.h"
@@ -42,6 +45,8 @@ using limestone::api::log_entry;
 using limestone::api::write_version_type;
 using limestone::internal::beyond_boundary_handling;
 using limestone::internal::dblog_scan;
+using limestone::internal::input_file_queue;
+using limestone::internal::wal_scan_result;
 using limestone::internal::log_entry_view;
 using limestone::internal::range_deletions;
 using limestone::internal::sort_settings;
@@ -366,6 +371,170 @@ TEST_F(wal_sorter_test, versions_of_a_key_across_threads) {
     wal_sorter sorter(scan, sort_settings{4, 1024 * 1024, 128}, location);
     (void) sorter.scan(4, beyond_boundary_handling::invalidate, {});
     EXPECT_EQ(merge_output(sorter), (std::vector<std::string>{versions[3]}));
+}
+
+// the overload with a queue: the target of the scan is only the files pushed to the queue. A file in the log
+// directory is not read unless it is pushed
+TEST_F(wal_sorter_test, queue_scan_reads_only_the_files_pushed) {
+    constexpr auto clear_storage = static_cast<std::uint8_t>(format::entry_type::clear_storage);
+    const std::string a1 = normal_entry(1, "a", "a1", 10, 0);
+    const std::string x1 = normal_entry(2, "x", "x1", 10, 1);
+    const std::string a2 = normal_entry(1, "a", "a2", 11, 0);
+    const std::string c1 = normal_with_blob(1, "c", "c1", 11, 1, {5, 9});
+    const std::string clear2 = storage_entry(clear_storage, 2, 11, 2);
+    const std::string d1 = normal_entry(1, "d", "d1", 11, 3);
+    write_pwal("pwal_0000", marker(2, 10) + a1 + x1);
+    write_pwal("pwal_0001", marker(2, 11) + a2 + c1 + clear2);
+    write_pwal("pwal_0002", marker(2, 11) + d1);  // not pushed
+
+    dblog_scan scan{boost::filesystem::path(location)};
+    wal_sorter sorter(scan, sort_settings{2, 1024 * 1024, 128}, location);
+    input_file_queue queue;
+    queue.push(boost::filesystem::path(location) / "pwal_0000");
+    queue.push(boost::filesystem::path(location) / "pwal_0001");
+    queue.close();
+    std::mutex mutex;
+    std::vector<std::string> with_blob;
+    const auto result = sorter.scan(queue, 11, beyond_boundary_handling::invalidate,
+                                    [&mutex, &with_blob](const log_entry& entry) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        with_blob.emplace_back(entry.view().serialized_entry());
+    });
+
+    EXPECT_EQ(result.max_appeared_epoch, 11U);
+    EXPECT_EQ(result.boundary_epoch, 11U);
+    EXPECT_EQ(result.max_blob_id, 9U);
+    EXPECT_EQ(result.deletions, (range_deletions{{2, write_version_type{11, 2}}}));
+    EXPECT_EQ(with_blob, (std::vector<std::string>{c1}));
+    EXPECT_EQ(merge_output(sorter), (std::vector<std::string>{a2, c1}));
+    EXPECT_FALSE(boost::filesystem::exists(sorting_path()));
+}
+
+// the overload with a queue: the scan does not end until the queue is closed. A file pushed after the scan started
+// is read as well
+TEST_F(wal_sorter_test, queue_scan_waits_for_the_files_pushed_later) {
+    const std::string a1 = normal_with_blob(1, "a", "a1", 10, 0, {1});
+    const std::string b1 = normal_entry(1, "b", "b1", 11, 0);
+    write_pwal("pwal_0000", marker(2, 10) + a1);
+    write_pwal("pwal_0001", marker(2, 11) + b1);
+
+    dblog_scan scan{boost::filesystem::path(location)};
+    wal_sorter sorter(scan, sort_settings{2, 1024 * 1024, 128}, location);
+    input_file_queue queue;
+    std::promise<void> first_file_read;
+    std::future<wal_scan_result> scanning = std::async(std::launch::async, [&sorter, &queue, &first_file_read]() {
+        return sorter.scan(queue, 11, beyond_boundary_handling::invalidate,
+                           [&first_file_read](const log_entry&) { first_file_read.set_value(); });
+    });
+
+    queue.push(boost::filesystem::path(location) / "pwal_0000");
+    // the notification never comes if the scan fails first; then the queue is aborted to stop the scan, and the
+    // test fails
+    const bool read = first_file_read.get_future().wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+    if (! read) {
+        queue.abort();
+    }
+    ASSERT_TRUE(read) << "the first file was not read";
+    // the scan does not return after reading the first file, as the queue is not closed
+    EXPECT_EQ(scanning.wait_for(std::chrono::milliseconds(100)), std::future_status::timeout);
+    queue.push(boost::filesystem::path(location) / "pwal_0001");
+    queue.close();
+
+    const wal_scan_result result = scanning.get();
+    EXPECT_EQ(result.max_appeared_epoch, 11U);
+    EXPECT_EQ(merge_output(sorter), (std::vector<std::string>{a1, b1}));
+}
+
+// the overload with a queue: when the queue is closed without a file, the result of the scan is empty and the merge
+// outputs nothing
+TEST_F(wal_sorter_test, queue_scan_with_no_file) {
+    write_pwal("pwal_0000", marker(2, 10) + normal_entry(1, "a", "a1", 10, 0));  // not pushed
+    dblog_scan scan{boost::filesystem::path(location)};
+    wal_sorter sorter(scan, sort_settings{}, location);
+    input_file_queue queue;
+    queue.close();
+
+    const auto result = sorter.scan(queue, 5, beyond_boundary_handling::invalidate, {});
+
+    EXPECT_EQ(result.max_appeared_epoch, 5U);
+    EXPECT_EQ(result.max_blob_id, 0U);
+    EXPECT_TRUE(result.deletions.empty());
+    EXPECT_TRUE(merge_output(sorter).empty());
+}
+
+// the overload with a queue: aborting the queue makes the waiting scan fail with limestone_exception. merge() is
+// FATAL after it, and sorting is removed by the destructor
+TEST_F(wal_sorter_test, queue_scan_fails_when_the_queue_is_aborted) {
+    const std::string a1 = normal_with_blob(1, "a", "a1", 10, 0, {1});
+    write_pwal("pwal_0000", marker(2, 10) + a1);
+    dblog_scan scan{boost::filesystem::path(location)};
+    {
+        wal_sorter sorter(scan, sort_settings{2, 1024 * 1024, 128}, location);
+        input_file_queue queue;
+        std::promise<void> first_file_read;
+        std::future<wal_scan_result> scanning = std::async(std::launch::async, [&sorter, &queue, &first_file_read]() {
+            return sorter.scan(queue, 10, beyond_boundary_handling::invalidate,
+                               [&first_file_read](const log_entry&) { first_file_read.set_value(); });
+        });
+
+        queue.push(boost::filesystem::path(location) / "pwal_0000");
+        // the notification never comes if the scan fails first; the abort below stops the scan in that case too
+        const bool read =
+                first_file_read.get_future().wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+        queue.abort();
+        ASSERT_TRUE(read) << "the first file was not read";
+
+        EXPECT_THROW((void) scanning.get(), limestone_exception);
+        EXPECT_DEATH(sorter.merge(std::nullopt, [](const log_entry_view&) {}),
+                     R"(wal_sorter:merge merge\(\) is called without a successful scan\(\))");
+    }
+    EXPECT_FALSE(boost::filesystem::exists(sorting_path()));
+}
+
+// the overload with a queue: with skip, the entries of a snippet beyond the boundary are not input, and the file is
+// not modified. With invalidate, the marker of the snippet is rewritten
+TEST_F(wal_sorter_test, queue_scan_handles_the_snippets_beyond_the_boundary) {
+    const std::string a10 = normal_entry(1, "a", "10", 10, 0);
+    const std::string b11 = normal_entry(1, "b", "11", 11, 0);
+    constexpr auto marker_invalidated_begin = static_cast<std::uint8_t>(format::entry_type::marker_invalidated_begin);
+    const std::string bytes = marker(2, 10) + a10 + marker(2, 11) + b11;
+    // only the marker of the snippet beyond the boundary is changed to invalidated
+    const std::string invalidated_bytes = marker(2, 10) + a10 + marker(marker_invalidated_begin, 11) + b11;
+    const boost::filesystem::path pwal = boost::filesystem::path(location) / "pwal_0000";
+    const auto read_pwal = [&pwal]() {
+        std::ifstream in(pwal.string(), std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    for (const auto handling : {beyond_boundary_handling::skip, beyond_boundary_handling::invalidate}) {
+        write_pwal("pwal_0000", bytes);
+        dblog_scan scan{boost::filesystem::path(location)};
+        wal_sorter sorter(scan, sort_settings{1, 1024 * 1024, 128}, location);
+        input_file_queue queue;
+        queue.push(pwal);
+        queue.close();
+
+        const auto result = sorter.scan(queue, 10, handling, {});
+
+        EXPECT_EQ(result.max_appeared_epoch, 11U);
+        EXPECT_EQ(merge_output(sorter), (std::vector<std::string>{a10}));
+        if (handling == beyond_boundary_handling::skip) {
+            EXPECT_EQ(read_pwal(), bytes);
+        } else {
+            EXPECT_EQ(read_pwal(), invalidated_bytes);
+        }
+    }
+}
+
+// only one call is allowed for the two overloads of scan() together: calling the other one after the overload with
+// a queue is FATAL
+TEST_F(wal_sorter_test, queue_scan_counts_as_the_single_scan) {
+    dblog_scan scan{boost::filesystem::path(location)};
+    wal_sorter sorter(scan, sort_settings{}, location);
+    input_file_queue queue;
+    queue.close();
+    (void) sorter.scan(queue, 1, beyond_boundary_handling::invalidate, {});
+    EXPECT_DEATH((void) sorter.scan(1, beyond_boundary_handling::invalidate, {}),
+                 "wal_sorter:scan scan\\(\\) is called twice");
 }
 
 // a setting of less than one thread is FATAL

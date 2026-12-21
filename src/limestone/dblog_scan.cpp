@@ -169,9 +169,7 @@ epoch_id_type dblog_scan::scan_pwal_files(epoch_id_type ld_epoch, const add_entr
                                           const error_report_func_t& report_error,
                                           dblog_scan::parse_error::code* max_parse_error_value) {
     input_file_queue queue;
-    for (const auto& p : path_list_) {
-        queue.push(p);
-    }
+    push_files_to(queue);
     queue.close();
     return scan_pwal_files(queue, ld_epoch, add_entry, report_error, max_parse_error_value);
 }
@@ -313,11 +311,10 @@ epoch_id_type dblog_scan::scan_pwal_files(  // NOLINT(readability-function-cogni
 // called from datastore::create_snapshot
 // db_startup mode
 epoch_id_type dblog_scan::scan_pwal_files_throws(epoch_id_type ld_epoch, const add_entry_func_t& add_entry) {
-    set_fail_fast(true);
-    set_process_at_nondurable_epoch_snippet(process_at_nondurable::repair_by_mark);
-    set_process_at_truncated_epoch_snippet(process_at_truncated::report);
-    set_process_at_damaged_epoch_snippet(process_at_damaged::report);
-    return scan_pwal_files(ld_epoch, add_entry, log_error_and_throw);
+    input_file_queue queue;
+    push_files_to(queue);
+    queue.close();
+    return scan_pwal_files_throws(queue, ld_epoch, add_entry);
 }
 
 // called from the online compaction path
@@ -326,11 +323,34 @@ epoch_id_type dblog_scan::scan_pwal_files_throws(epoch_id_type ld_epoch, const a
 // add_entry.
 epoch_id_type dblog_scan::scan_pwal_files_for_compaction(epoch_id_type boundary_epoch,
                                                           const add_entry_func_t& add_entry) {
+    input_file_queue queue;
+    push_files_to(queue);
+    queue.close();
+    return scan_pwal_files_for_compaction(queue, boundary_epoch, add_entry);
+}
+
+epoch_id_type dblog_scan::scan_pwal_files_throws(input_file_queue& queue, epoch_id_type ld_epoch,
+                                                  const add_entry_func_t& add_entry) {
+    set_fail_fast(true);
+    set_process_at_nondurable_epoch_snippet(process_at_nondurable::repair_by_mark);
+    set_process_at_truncated_epoch_snippet(process_at_truncated::report);
+    set_process_at_damaged_epoch_snippet(process_at_damaged::report);
+    return scan_pwal_files(queue, ld_epoch, add_entry, log_error_and_throw);
+}
+
+epoch_id_type dblog_scan::scan_pwal_files_for_compaction(input_file_queue& queue, epoch_id_type boundary_epoch,
+                                                          const add_entry_func_t& add_entry) {
     set_fail_fast(true);
     set_process_at_nondurable_epoch_snippet(process_at_nondurable::ignore);
     set_process_at_truncated_epoch_snippet(process_at_truncated::report);
     set_process_at_damaged_epoch_snippet(process_at_damaged::report);
-    return scan_pwal_files(boundary_epoch, add_entry, log_error_and_throw);
+    return scan_pwal_files(queue, boundary_epoch, add_entry, log_error_and_throw);
+}
+
+void dblog_scan::push_files_to(input_file_queue& queue) const {
+    for (const auto& p : path_list_) {
+        queue.push(p);
+    }
 }
 
 void dblog_scan::set_thread_end_hook(thread_end_hook_t hook) {

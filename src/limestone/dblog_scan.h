@@ -219,6 +219,34 @@ public:
     epoch_id_type scan_pwal_files_for_compaction(epoch_id_type boundary_epoch, const add_entry_func_t& add_entry);
 
     /**
+     * @brief The overload of scan_pwal_files_throws() that scans the files taken out of a queue.
+     * @param queue the queue of the input files. The scan ends successfully only after the producer closes it
+     * @param ld_epoch the durable epoch
+     * @param add_entry called with each valid entry and the number of the worker that read it
+     * @returns max epoch value in the files
+     * @throws limestone_exception if the scan fails, or the queue is aborted
+     */
+    epoch_id_type scan_pwal_files_throws(input_file_queue& queue, epoch_id_type ld_epoch,
+                                         const add_entry_func_t& add_entry);
+
+    /**
+     * @brief The overload of scan_pwal_files_for_compaction() that scans the files taken out of a queue.
+     * @param queue the queue of the input files. The scan ends successfully only after the producer closes it
+     * @param boundary_epoch the compaction boundary epoch
+     * @param add_entry called with each entry at or below the boundary and the number of the worker that read it
+     * @returns max epoch in the files, including the snippets beyond the boundary
+     * @throws limestone_exception if the scan fails, or the queue is aborted
+     */
+    epoch_id_type scan_pwal_files_for_compaction(input_file_queue& queue, epoch_id_type boundary_epoch,
+                                                 const add_entry_func_t& add_entry);
+
+    /**
+     * @brief Pushes all the target files of the scan to a queue. The queue is not closed.
+     * @param queue the queue to push the files to
+     */
+    void push_files_to(input_file_queue& queue) const;
+
+    /**
      * @brief returns the per-file max epoch recorded by the last successful scan
      * @return the keys are every file the scan processed (files satisfying is_wal,
      *         which includes non-WAL files whose name starts with pwal, such as

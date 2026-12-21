@@ -27,6 +27,7 @@
 #include "internal.h"
 #include "datastore_impl.h"
 #include "manifest.h"
+#include "remote_recovery/remote_recovery_marker.h"
 #include "test_log_transfer_environment.h"
 #include "limestone_exception_helper.h"
 #include "limestone/log/testdata.h"
@@ -407,6 +408,29 @@ TEST_F(datastore_test, fails_with_the_reason_when_the_manifest_cannot_be_opened)
     }, "failed to acquire lock for manifest in directory: /tmp/datastore_test/data_location: Permission denied");
 
     std::filesystem::permissions(manifest_path, std::filesystem::perms::owner_all);
+}
+
+// The constructor aborts on a log directory with the marker file. The message contains the path of the marker file.
+// The content of the log directory is not changed (it is not initialized either).
+TEST_F(datastore_test, fails_to_start_when_the_remote_recovery_marker_file_exists) { // NOLINT
+    boost::filesystem::remove_all("/tmp/datastore_test");
+    boost::filesystem::create_directories(data_location);
+    limestone::internal::real_file_operations file_ops;
+    limestone::internal::remote_recovery_marker::create(data_location, file_ops);
+
+    limestone::api::configuration conf{};
+    conf.set_data_location(data_location);
+
+    ASSERT_DEATH({
+            auto ds = std::make_unique<limestone::api::datastore_test>(conf);
+    }, "has not completed \\(marker file: /tmp/datastore_test/data_location/remote_recovery_in_progress\\)");
+
+    int file_count = 0;
+    for (const boost::filesystem::path& p : boost::filesystem::directory_iterator(data_location)) {
+        EXPECT_EQ(p.filename().string(), "remote_recovery_in_progress");
+        file_count++;
+    }
+    EXPECT_EQ(file_count, 1);
 }
 
 TEST_F(datastore_test, prevent_double_start_test) { // NOLINT

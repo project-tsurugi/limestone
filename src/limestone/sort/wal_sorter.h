@@ -28,6 +28,7 @@
 #include <limestone/api/epoch_id_type.h>
 
 #include "dblog_scan.h"
+#include "input_file_queue.h"
 #include "log_entry/log_entry.h"
 #include "sort/sort_settings.h"
 #include "sort/sort_worker.h"
@@ -115,6 +116,24 @@ public:
      */
     wal_scan_result scan(limestone::api::epoch_id_type boundary_epoch, beyond_boundary_handling handling,
                          const owned_entry_callback& on_normal_with_blob);
+
+    /**
+     * @brief The overload of the scan that reads the files taken out of a queue.
+     *
+     * The target of the scan is the files taken out of the queue, not the set of files of the dblog_scan passed to
+     * the constructor. It returns successfully only after the queue is closed and the remaining files are read. On
+     * failure the queue is not necessarily aborted (the caller aborts it). The rest is the same as the scan() without
+     * a queue (only one call is allowed for the two overloads together).
+     * @param queue the queue of the input files
+     * @param boundary_epoch the boundary epoch of the scan
+     * @param handling the handling of the snippets beyond the boundary
+     * @param on_normal_with_blob called each time a normal_with_blob is read. Not called if empty
+     * @return the result of the scan
+     * @throws limestone_exception if creating sorting, the scan, or writing a sorted file fails, or the queue is
+     *                             aborted
+     */
+    wal_scan_result scan(input_file_queue& queue, limestone::api::epoch_id_type boundary_epoch,
+                         beyond_boundary_handling handling, const owned_entry_callback& on_normal_with_blob);
 
     /**
      * @brief The final merge: merges the sorted files (and the compacted WAL file if any), and passes the result,
