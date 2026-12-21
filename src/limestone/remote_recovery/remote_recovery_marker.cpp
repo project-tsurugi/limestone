@@ -32,28 +32,25 @@ boost::filesystem::path remote_recovery_marker::path_in(const boost::filesystem:
 void remote_recovery_marker::create(const boost::filesystem::path& log_dir, file_operations& ops) {
     boost::filesystem::path marker_path = path_in(log_dir);
 
-    // "x" is the exclusive creation: it fails if the file already exists. This rejects two startups that overlap on
-    // the same log directory
+    // "x" is the exclusive creation: it fails if the file already exists. This rejects two remote recoveries that
+    // overlap on the same log directory
     FILE* strm = ops.fopen(marker_path.c_str(), "wx");  // NOLINT(*-owning-memory)
     if (strm == nullptr) {
-        std::string err_msg = "Failed to create the marker file of the remote recovery: " + marker_path.string();
-        LOG_AND_THROW_IO_EXCEPTION(err_msg, errno);
+        LOG_AND_THROW_IO_EXCEPTION("Failed to create the marker file of the remote recovery: " + marker_path.string(),
+                                   errno);
     }
     if (ops.fsync(ops.fileno(strm)) != 0) {
         int const fsync_errno = errno;
         ops.fclose(strm);  // NOLINT(*-owning-memory)
-        std::string err_msg = "Failed to sync file to disk: " + marker_path.string();
-        LOG_AND_THROW_IO_EXCEPTION(err_msg, fsync_errno);
+        LOG_AND_THROW_IO_EXCEPTION("Failed to sync file to disk: " + marker_path.string(), fsync_errno);
     }
     if (ops.fclose(strm) != 0) {  // NOLINT(*-owning-memory)
-        std::string err_msg = "Failed to close file: " + marker_path.string();
-        LOG_AND_THROW_IO_EXCEPTION(err_msg, errno);
+        LOG_AND_THROW_IO_EXCEPTION("Failed to close file: " + marker_path.string(), errno);
     }
     // persist the name of the file, so that a power failure does not leave partially transferred files without the
     // marker file
     if (ops.fsync_directory(log_dir) != 0) {
-        std::string err_msg = "Failed to sync directory to disk: " + log_dir.string();
-        LOG_AND_THROW_IO_EXCEPTION(err_msg, errno);
+        LOG_AND_THROW_IO_EXCEPTION("Failed to sync directory to disk: " + log_dir.string(), errno);
     }
 }
 
@@ -61,12 +58,11 @@ void remote_recovery_marker::remove(const boost::filesystem::path& log_dir, file
     boost::filesystem::path marker_path = path_in(log_dir);
 
     if (ops.unlink(marker_path.c_str()) != 0) {
-        std::string err_msg = "Failed to remove the marker file of the remote recovery: " + marker_path.string();
-        LOG_AND_THROW_IO_EXCEPTION(err_msg, errno);
+        LOG_AND_THROW_IO_EXCEPTION("Failed to remove the marker file of the remote recovery: " + marker_path.string(),
+                                   errno);
     }
     if (ops.fsync_directory(log_dir) != 0) {
-        std::string err_msg = "Failed to sync directory to disk: " + log_dir.string();
-        LOG_AND_THROW_IO_EXCEPTION(err_msg, errno);
+        LOG_AND_THROW_IO_EXCEPTION("Failed to sync directory to disk: " + log_dir.string(), errno);
     }
 }
 
@@ -76,8 +72,7 @@ void remote_recovery_marker::verify_absent(const boost::filesystem::path& log_di
     boost::system::error_code ec;
     bool present = ops.exists(marker_path, ec);
     if (! present && ec && ec != boost::system::errc::no_such_file_or_directory) {
-        std::string err_msg = "Failed to check if file exists: " + marker_path.string();
-        LOG_AND_THROW_IO_EXCEPTION(err_msg, ec);
+        LOG_AND_THROW_IO_EXCEPTION("Failed to check if file exists: " + marker_path.string(), ec);
     }
     if (present) {
         // no log here: each caller writes the log at its own severity

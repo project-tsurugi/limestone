@@ -42,7 +42,7 @@ constexpr const char* test_location = "/tmp/remote_recovery_marker_test";
 class failing_file_operations : public real_file_operations {
 public:
     int fsync(int fd) override {
-        if (fail_fsync) {
+        if (fail_fsync_) {
             errno = EIO;
             return -1;
         }
@@ -50,33 +50,33 @@ public:
     }
     int fclose(FILE* stream) override {
         int result = real_file_operations::fclose(stream);
-        if (fail_fclose) {
+        if (fail_fclose_) {
             errno = EIO;
             return EOF;
         }
         return result;
     }
     int fsync_directory(const boost::filesystem::path& dir) override {
-        synced_directories.emplace_back(dir);
-        if (fail_fsync_directory) {
+        synced_directories_.emplace_back(dir);
+        if (fail_fsync_directory_) {
             errno = EIO;
             return -1;
         }
         return real_file_operations::fsync_directory(dir);
     }
     bool exists(const boost::filesystem::path& p, boost::system::error_code& ec) override {
-        if (fail_exists) {
+        if (fail_exists_) {
             ec = boost::system::errc::make_error_code(boost::system::errc::permission_denied);
             return false;
         }
         return real_file_operations::exists(p, ec);
     }
 
-    bool fail_fsync{false};
-    bool fail_fclose{false};
-    bool fail_fsync_directory{false};
-    bool fail_exists{false};
-    std::vector<boost::filesystem::path> synced_directories{};
+    bool fail_fsync_{false};
+    bool fail_fclose_{false};
+    bool fail_fsync_directory_{false};
+    bool fail_exists_{false};
+    std::vector<boost::filesystem::path> synced_directories_{};
 };
 
 } // namespace
@@ -110,8 +110,8 @@ TEST_F(remote_recovery_marker_test, create_makes_an_empty_file_and_syncs_the_log
 
     ASSERT_TRUE(boost::filesystem::is_regular_file(marker_path_));
     EXPECT_EQ(boost::filesystem::file_size(marker_path_), 0U);
-    ASSERT_EQ(ops_.synced_directories.size(), 1U);
-    EXPECT_EQ(ops_.synced_directories.front(), log_dir_);
+    ASSERT_EQ(ops_.synced_directories_.size(), 1U);
+    EXPECT_EQ(ops_.synced_directories_.front(), log_dir_);
 }
 
 // create() fails with EEXIST if the marker file already exists.
@@ -142,7 +142,7 @@ TEST_F(remote_recovery_marker_test, create_fails_if_the_log_directory_does_not_e
 
 // create() fails with the error code of fsync if the fsync of the file fails.
 TEST_F(remote_recovery_marker_test, create_fails_if_fsync_of_the_file_fails) {
-    ops_.fail_fsync = true;
+    ops_.fail_fsync_ = true;
 
     try {
         remote_recovery_marker::create(log_dir_, ops_);
@@ -150,34 +150,37 @@ TEST_F(remote_recovery_marker_test, create_fails_if_fsync_of_the_file_fails) {
     } catch (const limestone_io_exception& e) {
         EXPECT_EQ(e.error_code(), EIO);
     }
-    EXPECT_TRUE(ops_.synced_directories.empty());
+    EXPECT_TRUE(ops_.synced_directories_.empty());
+    EXPECT_TRUE(boost::filesystem::exists(marker_path_));  // the marker file remains after the failure
 }
 
 // create() fails if the close of the file fails.
 TEST_F(remote_recovery_marker_test, create_fails_if_close_of_the_file_fails) {
-    ops_.fail_fclose = true;
+    ops_.fail_fclose_ = true;
 
     EXPECT_THROW(remote_recovery_marker::create(log_dir_, ops_), limestone_io_exception);
-    EXPECT_TRUE(ops_.synced_directories.empty());
+    EXPECT_TRUE(ops_.synced_directories_.empty());
+    EXPECT_TRUE(boost::filesystem::exists(marker_path_));  // the marker file remains after the failure
 }
 
 // create() fails if the fsync of the log directory fails.
 TEST_F(remote_recovery_marker_test, create_fails_if_fsync_of_the_log_directory_fails) {
-    ops_.fail_fsync_directory = true;
+    ops_.fail_fsync_directory_ = true;
 
     EXPECT_THROW(remote_recovery_marker::create(log_dir_, ops_), limestone_io_exception);
+    EXPECT_TRUE(boost::filesystem::exists(marker_path_));  // the marker file remains after the failure
 }
 
 // remove() deletes the marker file and fsyncs the log directory.
 TEST_F(remote_recovery_marker_test, remove_deletes_the_file_and_syncs_the_log_directory) {
     remote_recovery_marker::create(log_dir_, ops_);
-    ops_.synced_directories.clear();
+    ops_.synced_directories_.clear();
 
     remote_recovery_marker::remove(log_dir_, ops_);
 
     EXPECT_FALSE(boost::filesystem::exists(marker_path_));
-    ASSERT_EQ(ops_.synced_directories.size(), 1U);
-    EXPECT_EQ(ops_.synced_directories.front(), log_dir_);
+    ASSERT_EQ(ops_.synced_directories_.size(), 1U);
+    EXPECT_EQ(ops_.synced_directories_.front(), log_dir_);
 }
 
 // remove() fails with ENOENT if the marker file does not exist.
@@ -189,13 +192,13 @@ TEST_F(remote_recovery_marker_test, remove_fails_if_the_marker_file_does_not_exi
         EXPECT_EQ(e.error_code(), ENOENT);
         EXPECT_NE(std::string(e.what()).find(marker_path_.string()), std::string::npos) << e.what();
     }
-    EXPECT_TRUE(ops_.synced_directories.empty());
+    EXPECT_TRUE(ops_.synced_directories_.empty());
 }
 
 // remove() fails if the fsync of the log directory fails.
 TEST_F(remote_recovery_marker_test, remove_fails_if_fsync_of_the_log_directory_fails) {
     remote_recovery_marker::create(log_dir_, ops_);
-    ops_.fail_fsync_directory = true;
+    ops_.fail_fsync_directory_ = true;
 
     EXPECT_THROW(remote_recovery_marker::remove(log_dir_, ops_), limestone_io_exception);
 }
@@ -231,7 +234,7 @@ TEST_F(remote_recovery_marker_test, verify_absent_fails_if_the_marker_file_exist
 
 // verify_absent() fails with the exception of an I/O error if the existence of the marker file cannot be checked.
 TEST_F(remote_recovery_marker_test, verify_absent_fails_if_the_existence_cannot_be_checked) {
-    ops_.fail_exists = true;
+    ops_.fail_exists_ = true;
 
     try {
         remote_recovery_marker::verify_absent(log_dir_, ops_);

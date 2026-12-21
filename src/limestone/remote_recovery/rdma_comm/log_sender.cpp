@@ -108,8 +108,7 @@ int log_sender::run() const {
         return exit_code_failure;
     }
 
-    // A log directory with the marker file is incomplete: the remote recovery into it did not complete. It cannot
-    // be the source of another remote recovery. It is checked before the lock is acquired
+    // checked before the lock is acquired
     try {
         real_file_operations file_ops;
         remote_recovery_marker::verify_absent(log_dir, file_ops);

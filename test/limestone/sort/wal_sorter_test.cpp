@@ -374,7 +374,7 @@ TEST_F(wal_sorter_test, versions_of_a_key_across_threads) {
 }
 
 // the overload with a queue: the target of the scan is only the files pushed to the queue. A file in the log
-// directory is not read unless it is pushed. The result has the same items as that of the overload without a queue
+// directory is not read unless it is pushed
 TEST_F(wal_sorter_test, queue_scan_reads_only_the_files_pushed) {
     constexpr auto clear_storage = static_cast<std::uint8_t>(format::entry_type::clear_storage);
     const std::string a1 = normal_entry(1, "a", "a1", 10, 0);
@@ -428,7 +428,13 @@ TEST_F(wal_sorter_test, queue_scan_waits_for_the_files_pushed_later) {
     });
 
     queue.push(boost::filesystem::path(location) / "pwal_0000");
-    first_file_read.get_future().wait();
+    // the notification never comes if the scan fails first; then the queue is aborted to stop the scan, and the
+    // test fails
+    const bool read = first_file_read.get_future().wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+    if (! read) {
+        queue.abort();
+    }
+    ASSERT_TRUE(read) << "the first file was not read";
     // the scan does not return after reading the first file, as the queue is not closed
     EXPECT_EQ(scanning.wait_for(std::chrono::milliseconds(100)), std::future_status::timeout);
     queue.push(boost::filesystem::path(location) / "pwal_0001");
@@ -472,8 +478,11 @@ TEST_F(wal_sorter_test, queue_scan_fails_when_the_queue_is_aborted) {
         });
 
         queue.push(boost::filesystem::path(location) / "pwal_0000");
-        first_file_read.get_future().wait();
+        // the notification never comes if the scan fails first; the abort below stops the scan in that case too
+        const bool read =
+                first_file_read.get_future().wait_for(std::chrono::seconds(10)) == std::future_status::ready;
         queue.abort();
+        ASSERT_TRUE(read) << "the first file was not read";
 
         EXPECT_THROW((void) scanning.get(), limestone_exception);
         EXPECT_DEATH(sorter.merge(std::nullopt, [](const log_entry_view&) {}),
@@ -487,7 +496,10 @@ TEST_F(wal_sorter_test, queue_scan_fails_when_the_queue_is_aborted) {
 TEST_F(wal_sorter_test, queue_scan_handles_the_snippets_beyond_the_boundary) {
     const std::string a10 = normal_entry(1, "a", "10", 10, 0);
     const std::string b11 = normal_entry(1, "b", "11", 11, 0);
+    constexpr auto marker_invalidated_begin = static_cast<std::uint8_t>(format::entry_type::marker_invalidated_begin);
     const std::string bytes = marker(2, 10) + a10 + marker(2, 11) + b11;
+    // only the marker of the snippet beyond the boundary is changed to invalidated
+    const std::string invalidated_bytes = marker(2, 10) + a10 + marker(marker_invalidated_begin, 11) + b11;
     const boost::filesystem::path pwal = boost::filesystem::path(location) / "pwal_0000";
     const auto read_pwal = [&pwal]() {
         std::ifstream in(pwal.string(), std::ios::binary);
@@ -508,7 +520,7 @@ TEST_F(wal_sorter_test, queue_scan_handles_the_snippets_beyond_the_boundary) {
         if (handling == beyond_boundary_handling::skip) {
             EXPECT_EQ(read_pwal(), bytes);
         } else {
-            EXPECT_NE(read_pwal(), bytes);
+            EXPECT_EQ(read_pwal(), invalidated_bytes);
         }
     }
 }

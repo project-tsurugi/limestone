@@ -121,8 +121,9 @@ public:
      * @brief The overload of the scan that reads the files taken out of a queue.
      *
      * The target of the scan is the files taken out of the queue, not the set of files of the dblog_scan passed to
-     * the constructor. It does not return until the producer of the queue closes or aborts it. The rest is the same
-     * as the scan() without a queue (only one call is allowed for the two overloads together).
+     * the constructor. It returns successfully only after the queue is closed and the remaining files are read. On
+     * failure the queue is not necessarily aborted (the caller aborts it). The rest is the same as the scan() without
+     * a queue (only one call is allowed for the two overloads together).
      * @param queue the queue of the input files
      * @param boundary_epoch the boundary epoch of the scan
      * @param handling the handling of the snippets beyond the boundary

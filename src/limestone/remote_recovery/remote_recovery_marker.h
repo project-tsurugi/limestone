@@ -44,7 +44,8 @@ public:
      * @brief Creates the marker file, then fsyncs the file and the log directory.
      * @param log_dir the log directory
      * @param ops the file operations
-     * @throws limestone_io_exception if the marker file already exists, or on an I/O error
+     * @throws limestone_io_exception if the marker file already exists, or on an I/O error. The marker file may
+     * remain after an I/O error
      */
     static void create(const boost::filesystem::path& log_dir, file_operations& ops);
 

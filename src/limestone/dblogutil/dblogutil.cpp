@@ -701,7 +701,6 @@ int main(char *dir, subcommand mode) {  // NOLINT
         log_and_exit(64);
     }
     try {
-        // A log directory with the marker file is incomplete: the remote recovery into it did not complete. It is
         // checked before the lock is acquired and the format version of the log directory is migrated
         real_file_operations file_ops;
         remote_recovery_marker::verify_absent(p, file_ops);

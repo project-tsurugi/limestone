@@ -220,7 +220,7 @@ public:
 
     /**
      * @brief The overload of scan_pwal_files_throws() that scans the files taken out of a queue.
-     * @param queue the queue of the input files. The scan does not end until the producer closes or aborts it
+     * @param queue the queue of the input files. The scan ends successfully only after the producer closes it
      * @param ld_epoch the durable epoch
      * @param add_entry called with each valid entry and the number of the worker that read it
      * @returns max epoch value in the files
@@ -231,7 +231,7 @@ public:
 
     /**
      * @brief The overload of scan_pwal_files_for_compaction() that scans the files taken out of a queue.
-     * @param queue the queue of the input files. The scan does not end until the producer closes or aborts it
+     * @param queue the queue of the input files. The scan ends successfully only after the producer closes it
      * @param boundary_epoch the compaction boundary epoch
      * @param add_entry called with each entry at or below the boundary and the number of the worker that read it
      * @returns max epoch in the files, including the snippets beyond the boundary
@@ -241,7 +241,7 @@ public:
                                                  const add_entry_func_t& add_entry);
 
     /**
-     * @brief Pushes all the files determined at construction to a queue. The queue is not closed.
+     * @brief Pushes all the target files of the scan to a queue. The queue is not closed.
      * @param queue the queue to push the files to
      */
     void push_files_to(input_file_queue& queue) const;
