@@ -33,6 +33,8 @@
 #include "log_entry/log_entry.h"
 #include "limestone_exception_helper.h"
 #include "manifest.h"
+#include "file_operations.h"
+#include "remote_recovery/remote_recovery_marker.h"
 #include "compaction_catalog.h"
 #include "sort/sort_buffer.h"
 #include "sort/sort_settings.h"
@@ -699,6 +701,10 @@ int main(char *dir, subcommand mode) {  // NOLINT
         log_and_exit(64);
     }
     try {
+        // A log directory with the marker file is incomplete: the remote recovery into it did not complete. It is
+        // checked before the lock is acquired and the format version of the log directory is migrated
+        real_file_operations file_ops;
+        remote_recovery_marker::verify_absent(p, file_ops);
         int lock_fd = manifest::acquire_lock(p);
         if (lock_fd == -1) {
             int const lock_errno = errno;

@@ -58,6 +58,7 @@
 #include "blob_file_scanner.h"
 #include "datastore_impl.h"
 #include "manifest.h"
+#include "remote_recovery/remote_recovery_marker.h"
 #include "log_channel_impl.h"
 #include "dblog_scan.h"
 #include "snapshot_impl.h"
@@ -237,6 +238,9 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
                   << ", delete detached = " << (auto_compaction.delete_detached ? "true" : "false")
                   << ", blob gc = " << (auto_compaction.blob_gc ? "true" : "false");
         LOG(INFO) << "/:limestone:config:datastore setting log location = " << location_.string();
+        // A log directory with the marker file is incomplete: the remote recovery into it did not complete. It is
+        // checked before the log directory is created, initialized or locked
+        internal::remote_recovery_marker::verify_absent(location_, impl_->file_ops());
         boost::system::error_code error;
         const bool result_check = boost::filesystem::exists(location_, error);
         boost::filesystem::path manifest_path = boost::filesystem::path(location_) / std::string(internal::manifest::file_name);

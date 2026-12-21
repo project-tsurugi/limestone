@@ -24,6 +24,8 @@
 
 #include "dblog_scan.h"
 #include "manifest.h"
+#include "file_operations.h"
+#include "remote_recovery/remote_recovery_marker.h"
 #include "compaction_catalog.h"
 #include "log_entry/log_entry.h"
 #include "limestone/log/testdata.h"
@@ -336,6 +338,32 @@ TEST_F(dblogutil_test, repair_reports_a_log_directory_in_use) {
 
     EXPECT_EQ(rc, 64 << 8);
     EXPECT_TRUE(contains(out, "is already in use by another process"));
+}
+
+// On a log directory with the marker file, every subcommand reports the path of the marker file and exits with 64.
+// The files in the log directory are not changed.
+TEST_F(dblogutil_test, every_subcommand_fails_when_the_remote_recovery_marker_file_exists) {
+    boost::filesystem::path dir{location};
+    create_file(dir / "epoch", epoch_0x100_str);
+    create_file(dir / std::string(manifest::file_name), data_manifest());
+    create_file(dir / "pwal_0000", data_nondurable);
+    real_file_operations file_ops;
+    remote_recovery_marker::create(dir, file_ops);
+    std::string const pwal_before = read_entire_file(dir / "pwal_0000");
+
+    for (std::string const subcommand : {"inspect", "repair", "compaction --force"}) {
+        std::string out;
+        int rc = invoke(UTIL_COMMAND " " + subcommand + " " + dir.string() + " 2>&1", out);
+
+        EXPECT_EQ(rc, 64 << 8) << subcommand << ": " << out;
+        EXPECT_TRUE(contains(out, "has not completed (marker file: " + remote_recovery_marker::path_in(dir).string()))
+            << subcommand << ": " << out;
+    }
+
+    EXPECT_EQ(read_entire_file(dir / "pwal_0000"), pwal_before);
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(dir)));
+    // no file is added (epoch, the manifest file, pwal_0000 and the marker file)
+    EXPECT_EQ(std::distance(boost::filesystem::directory_iterator(dir), boost::filesystem::directory_iterator()), 4);
 }
 
 // When the manifest file cannot be opened (for a reason other than being in use), it reports the reason of the

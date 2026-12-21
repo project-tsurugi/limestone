@@ -28,7 +28,9 @@
 #include <boost/filesystem.hpp>
 #include <gtest/gtest.h>
 
+#include <file_operations.h>
 #include <manifest.h>
+#include <remote_recovery/remote_recovery_marker.h>
 
 namespace limestone::testing {
 
@@ -230,6 +232,21 @@ TEST_F(tglogsender_test, fails_before_listening_when_the_manifest_is_locked) {
 
     EXPECT_EQ(result.exit_code, 1) << result.output;
     EXPECT_NE(result.output.find("another process is using the log directory"), std::string::npos)
+        << result.output;
+    EXPECT_EQ(result.output.find("waiting for the connection"), std::string::npos) << result.output;
+}
+
+// The log directory has the marker file.
+TEST_F(tglogsender_test, fails_before_listening_when_the_remote_recovery_marker_file_exists) {
+    limestone::internal::real_file_operations file_ops;
+    limestone::internal::remote_recovery_marker::create(log_dir(), file_ops);
+
+    command_result result = run_tglogsender(valid_environment(), log_dir().string());
+
+    EXPECT_EQ(result.exit_code, 1) << result.output;
+    EXPECT_NE(result.output.find("has not completed (marker file: "
+                                 + limestone::internal::remote_recovery_marker::path_in(log_dir()).string()),
+              std::string::npos)
         << result.output;
     EXPECT_EQ(result.output.find("waiting for the connection"), std::string::npos) << result.output;
 }

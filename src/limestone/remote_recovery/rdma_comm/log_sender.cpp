@@ -36,8 +36,10 @@
 #include <rdma_comm/file_transfer/file_transporter.h>
 #include <rdma_comm/file_transfer/operation_result.h>
 
+#include "file_operations.h"
 #include "logging_helper.h"
 #include "manifest.h"
+#include "remote_recovery/remote_recovery_marker.h"
 
 namespace limestone::internal {
 
@@ -103,6 +105,16 @@ int log_sender::run() const {
         int const error_code = errno;
         LOG_LP(ERROR) << "log directory is not readable: " << log_dir.string() << ": "
                       << std::strerror(error_code);  // NOLINT(concurrency-mt-unsafe)
+        return exit_code_failure;
+    }
+
+    // A log directory with the marker file is incomplete: the remote recovery into it did not complete. It cannot
+    // be the source of another remote recovery. It is checked before the lock is acquired
+    try {
+        real_file_operations file_ops;
+        remote_recovery_marker::verify_absent(log_dir, file_ops);
+    } catch (limestone::api::limestone_exception const& e) {
+        LOG_LP(ERROR) << e.what();
         return exit_code_failure;
     }
 
