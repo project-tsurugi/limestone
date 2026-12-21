@@ -200,11 +200,17 @@ clang-tidy は警告 0 件 (99 ファイル)。変更した行のカバレッジ
       メモ (2026-12-21): tgreplica は、datastore のコンストラクタを通るので、個別の変更とテストはない。
       remote-recovery-rdma モードの起動を失敗にする一時的な扱いは、そのまま残した (外すのは R8b)。
 
-#### 6. wal_sorter::scan() [ ]
+#### 6. wal_sorter::scan() [~]
 
-- [ ] 8-6-1 wal_sorter::scan() に、ファイルのキューを受け取る形を足す (4.3 節)。既存の形は残す。
+- [x] 8-6-1 wal_sorter::scan() に、ファイルのキューを受け取る形を足す (4.3 節)。既存の形は残す。
       単独のコミット。
       完了の条件: キューの push / close / abort に対するソートのテスト。既存のソートのテストが通る。
+      メモ (2026-12-21): 決めたこと。キューを受ける scan() が本体を持ち、既存の scan() は、dblog_scan の一覧から
+      キューを作って閉じ、それを渡す。境界を超えたスニペットの扱い (invalidate、skip) は、キューを受ける scan() も
+      両方を受ける (リモートからのリカバリが使うのは invalidate だけ)。dblog_scan に、キューを受ける
+      scan_pwal_files_throws() と scan_pwal_files_for_compaction()、一覧をキューへ入れる push_files_to() を足した。
+      dblog_scan の、キューを受けない scan_pwal_files_for_compaction() は、プロダクトコードから呼ばれなくなったが、
+      残している。
 
 - [ ] 8-6-2 節目 (R8a): フルスイート (build/、build-rdma/)。clang-tidy。変更した行のカバレッジの確認。PR。
 

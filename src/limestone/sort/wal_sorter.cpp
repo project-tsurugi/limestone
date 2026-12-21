@@ -42,6 +42,14 @@ wal_sorter::wal_sorter(dblog_scan& scan, const sort_settings& settings, boost::f
 
 wal_scan_result wal_sorter::scan(epoch_id_type boundary_epoch, beyond_boundary_handling handling,
                                  const owned_entry_callback& on_normal_with_blob) {
+    input_file_queue queue;
+    scan_->push_files_to(queue);
+    queue.close();
+    return scan(queue, boundary_epoch, handling, on_normal_with_blob);
+}
+
+wal_scan_result wal_sorter::scan(input_file_queue& queue, epoch_id_type boundary_epoch,
+                                 beyond_boundary_handling handling, const owned_entry_callback& on_normal_with_blob) {
     if (directory_) {
         LOG_LP(FATAL) << "scan() is called twice";
     }
@@ -61,8 +69,8 @@ wal_scan_result wal_sorter::scan(epoch_id_type boundary_epoch, beyond_boundary_h
     epoch_id_type max_appeared_epoch{};
     try {
         max_appeared_epoch = handling == beyond_boundary_handling::skip
-                                     ? scan_->scan_pwal_files_for_compaction(boundary_epoch, add)
-                                     : scan_->scan_pwal_files_throws(boundary_epoch, add);
+                                     ? scan_->scan_pwal_files_for_compaction(queue, boundary_epoch, add)
+                                     : scan_->scan_pwal_files_throws(queue, boundary_epoch, add);
     } catch (...) {
         scan_->set_thread_end_hook({});
         throw;
