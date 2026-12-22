@@ -81,9 +81,9 @@ void log_channel::finalize_session_file() {
     if (fflush(strm_) != 0) {
         LOG_AND_THROW_IO_EXCEPTION("fflush failed", errno);
     }
-    if (fsync(fileno(strm_)) != 0) {
-        LOG_AND_THROW_IO_EXCEPTION("fsync failed", errno);
-    }
+    // For measurement only: fsync is not called at the end of a session, in order to see the upper bound
+    // of the performance when the number of fsync calls is reduced.
+    // Committed data is lost on a power failure or an OS crash.
     // The WAL file is not closed here and is reused by the next session. When a rotation has renamed it,
     // begin_session of the next session closes it and opens a new one.
 
