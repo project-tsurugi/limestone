@@ -55,10 +55,10 @@ docker run --rm \
         root=$1
         build_dir=$2
         shift 2
-        if [ ! -f "${build_dir}/build.ninja" ]; then
-            cmake -S . -B "${build_dir}" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=OFF -DBUILD_STRICT=OFF \
-                -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-        fi
+        # Configure every time, even if the build directory exists. The list of the sources is made at the
+        # configuration, so without it the files added after the previous run are not analyzed.
+        cmake -S . -B "${build_dir}" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=OFF -DBUILD_STRICT=OFF \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
         cmake --build "${build_dir}" --target all
         clang-tidy --version
         # The analysis output goes to the log file, so show the progress (the number of analyzed files) separately.

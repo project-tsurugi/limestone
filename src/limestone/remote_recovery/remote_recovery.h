@@ -42,14 +42,29 @@
 namespace limestone::internal {
 
 /**
+ * @brief リモートからのリカバリの転送の、失敗の内容。
+ */
+struct transfer_failure {
+    /// 失敗した操作 ("connect"、"list"、"pull")。
+    std::string operation{};
+    /// 操作の対象のファイルかディレクトリ (起点サーバのログディレクトリからの相対パス)。なければ空。
+    boost::filesystem::path target{};
+    /// 原因。
+    std::string cause{};
+};
+
+/**
  * @brief The part of the remote recovery that transfers files in background threads.
- * @details It lists the blob directory and pulls the remaining files, after the control files have been fetched.
+ * @details 接続、ログディレクトリ直下の一覧の取得、制御用のファイルの pull は、呼んだスレッドの上で行う
+ * (connect()、list_root_files()、pull_control_files())。その後の、blob ディレクトリの一覧の取得と、残りの
+ * ファイルの pull は、裏のスレッドで行う。
  * One listing thread appends the paths of the BLOB files received in the listing to the list file of the BLOB
  * files. The pull threads pull the WAL files and the carry file, the locator files, the compacted WAL files and
  * the BLOB files, in this order. Within a kind, the files are pulled in the given order.
  * If any operation fails, the rest of the transfer is cancelled.
- * start_blob_listing(), start_pulls() and stop() must be called from one and the same thread. The other functions
- * can be called from any thread.
+ * どれかの操作が失敗すると、最初の失敗の内容を記録する (failure())。
+ * connect()、list_root_files()、pull_control_files()、start_blob_listing()、start_pulls()、stop() は、同じ 1 つの
+ * スレッドから呼ぶこと。ほかの関数は、どのスレッドからも呼べる。
  */
 class remote_recovery {
 public:
@@ -58,11 +73,11 @@ public:
 
     /**
      * @brief Makes the object. It does not start any thread.
-     * @param client the client, already connected. It must outlive this object
+     * @param client クライアント。まだ接続していないもの
      * @param log_dir the log directory of the server being started
      * @param ops the file operations. It must outlive this object
      */
-    remote_recovery(startup_file_transfer_client_base& client, boost::filesystem::path log_dir,
+    remote_recovery(std::unique_ptr<startup_file_transfer_client_base> client, boost::filesystem::path log_dir,
                     file_operations& ops);
 
     /**
@@ -76,8 +91,31 @@ public:
     remote_recovery& operator=(remote_recovery&&) = delete;
 
     /**
+     * @brief 起点サーバへ接続する。
+     * @throws limestone_exception 接続に失敗したとき。失敗の内容は記録される
+     */
+    void connect();
+
+    /**
+     * @brief 起点サーバのログディレクトリ直下のファイルの一覧を取得する。完了までブロックする。
+     * @details connect() の後に呼ぶこと。
+     * @return 一覧 (サブディレクトリの下のファイルは含まない)
+     * @throws limestone_exception 一覧の取得に失敗したとき。失敗の内容は記録され、転送は中断される
+     */
+    [[nodiscard]] std::vector<remote_file_entry> list_root_files();
+
+    /**
+     * @brief 制御用のファイルを、渡された順に 1 つずつ pull する。完了までブロックする。
+     * @details connect() の後に呼ぶこと。
+     * @param control_files 制御用のファイル
+     * @throws limestone_exception どれかの pull に失敗したとき。失敗の内容は記録され、転送は中断される。
+     * 残りのファイルは pull しない
+     */
+    void pull_control_files(std::vector<remote_file_entry> const& control_files);
+
+    /**
      * @brief Creates the list file of the BLOB files, and starts listing the blob directory on the listing thread.
-     * @details It can be called only once. The blob directory must already exist.
+     * @details It can be called only once, after connect(). The blob directory must already exist.
      * @throws limestone_io_exception if the list file of the BLOB files cannot be created
      */
     void start_blob_listing();
@@ -109,10 +147,11 @@ public:
     [[nodiscard]] bool wait_until_finished();
 
     /**
-     * @brief Returns whether the transfer has failed.
-     * @return true if any operation has failed
+     * @brief 最初の失敗の内容を返す。
+     * @details 記録するのは、最初の失敗だけである。完了の前の stop() による中断は、失敗ではない。
+     * @return 最初の失敗の内容。どの操作も失敗していなければ std::nullopt
      */
-    [[nodiscard]] bool failed() const;
+    [[nodiscard]] std::optional<transfer_failure> failure() const;
 
     /**
      * @brief Returns the input queue that receives the WAL files and the carry file whose pulls have succeeded.
@@ -146,7 +185,7 @@ private:
         file_kind kind{};
     };
 
-    startup_file_transfer_client_base& client_;
+    std::unique_ptr<startup_file_transfer_client_base> client_;
     boost::filesystem::path log_dir_;
     file_operations& ops_;
     blob_file_resolver blob_file_resolver_;
@@ -172,7 +211,12 @@ private:
     bool pulls_started_{};
     /// The transfer has been cancelled (by a failure, or by stop() before the completion)
     bool cancelled_{};
-    bool failed_{};
+    /// connect() が成功した
+    bool connected_{};
+    /// 最初の失敗の内容
+    std::optional<transfer_failure> failure_{};
+    /// 一覧の callback が、一覧の取得を打ち切った原因。打ち切っていなければ空
+    std::string listing_callback_error_{};
     bool stopped_{};
 
     std::thread listing_thread_{};
@@ -240,12 +284,13 @@ private:
 
     /**
      * @brief Cancels the transfer as a failure. It does nothing if the transfer has already been cancelled.
+     * @param failure 失敗の内容。最初の失敗のときだけ記録する
      */
-    void cancel_as_failure();
+    void cancel_as_failure(transfer_failure failure);
 
     /**
      * @brief Cancels the rest of the transfer: aborts the input queue, makes the state failed, aborts the list
-     * file of the BLOB files, and disconnects. Only the one that set cancelled_ calls it, once. It must be called
+     * file of the BLOB files, and disconnects (接続しているときだけ). Only the one that set cancelled_ calls it, once. It must be called
      * without holding mutex_.
      */
     void cancel_transfers();
