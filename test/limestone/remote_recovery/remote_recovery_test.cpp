@@ -1,0 +1,630 @@
+/*
+ * Copyright 2026-2026 Project Tsurugi.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <fstream>
+#include <functional>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <boost/filesystem.hpp>
+
+#include <gtest/gtest.h>
+
+#include <limestone/api/limestone_exception.h>
+
+#include <file_operations.h>
+#include <input_file_queue.h>
+#include <log_entry/file_write_state.h>
+#include <remote_recovery/remote_recovery.h>
+#include <remote_recovery/startup_file_transfer_client_base.h>
+#include <remote_recovery/transfer_target.h>
+
+#include "local_copy_startup_file_transfer_client.h"
+
+namespace limestone::testing {
+
+using limestone::api::limestone_exception;
+using limestone::api::limestone_io_exception;
+using limestone::internal::file_write_state;
+using limestone::internal::real_file_operations;
+using limestone::internal::remote_file_entry;
+using limestone::internal::remote_recovery;
+using limestone::internal::scan_input;
+using limestone::internal::startup_file_transfer_client_base;
+using limestone::internal::transfer_targets;
+
+namespace {
+
+constexpr const char* base_location = "/tmp/remote_recovery_test";
+
+// The limit of waiting for a condition to hold. It returns at once when the condition holds
+constexpr std::chrono::milliseconds wait_limit{5000};
+
+// The time after which something is considered to be waiting: if no result comes within it, it is waiting
+constexpr std::chrono::milliseconds wait_check_time{100};
+
+// A client that can hold list_files() before the callback of a given chunk. The other operations are passed
+// through
+class holding_listing_client : public startup_file_transfer_client_base {
+public:
+    explicit holding_listing_client(startup_file_transfer_client_base& inner) : inner_(inner) {}
+
+    // Holds before the callback of the chunk of chunk_index (0-based), until release_listing() or the
+    // disconnection
+    void hold_listing_before_chunk(std::size_t chunk_index) {
+        std::lock_guard<std::mutex> lock{mutex_};
+        held_chunk_ = chunk_index;
+    }
+
+    void release_listing() {
+        {
+            std::lock_guard<std::mutex> lock{mutex_};
+            held_chunk_.reset();
+        }
+        changed_.notify_all();
+    }
+
+    // Waits until the listing reaches the position to hold
+    [[nodiscard]] bool wait_for_listing_held(std::chrono::milliseconds timeout) {
+        std::unique_lock<std::mutex> lock{mutex_};
+        return changed_.wait_for(lock, timeout, [this] { return holding_; });
+    }
+
+    [[nodiscard]] operation_result connect() override {
+        return inner_.connect();
+    }
+
+    [[nodiscard]] operation_result list_files(
+            boost::filesystem::path const& remote_dir, bool recursive, entries_callback_type const& callback) override {
+        std::size_t chunk_index = 0;
+        return inner_.list_files(remote_dir, recursive,
+                [this, &callback, &chunk_index](std::vector<remote_file_entry> const& entries) {
+                    wait_before_chunk(chunk_index);
+                    ++chunk_index;
+                    return callback(entries);
+                });
+    }
+
+    [[nodiscard]] operation_result pull(
+            boost::filesystem::path const& remote_path, boost::filesystem::path const& local_path) override {
+        return inner_.pull(remote_path, local_path);
+    }
+
+    [[nodiscard]] std::size_t max_concurrent_pulls() const override {
+        return inner_.max_concurrent_pulls();
+    }
+
+    [[nodiscard]] operation_result disconnect() override {
+        {
+            std::lock_guard<std::mutex> lock{mutex_};
+            disconnected_ = true;
+        }
+        changed_.notify_all();
+        return inner_.disconnect();
+    }
+
+private:
+    void wait_before_chunk(std::size_t chunk_index) {
+        std::unique_lock<std::mutex> lock{mutex_};
+        if (! held_chunk_ || *held_chunk_ != chunk_index) {
+            return;
+        }
+        holding_ = true;
+        changed_.notify_all();
+        changed_.wait(lock, [this, chunk_index] {
+            return ! held_chunk_ || *held_chunk_ != chunk_index || disconnected_;
+        });
+        holding_ = false;
+    }
+
+    startup_file_transfer_client_base& inner_;
+    std::mutex mutex_{};
+    std::condition_variable changed_{};
+    std::optional<std::size_t> held_chunk_{};
+    bool holding_{false};
+    bool disconnected_{false};
+};
+
+// Makes the selected operations fail
+class failing_file_operations : public real_file_operations {
+public:
+    size_t fwrite(const void* ptr, size_t size, size_t count, FILE* stream) override {
+        if (fail_fwrite_) {
+            errno = ENOSPC;
+            return 0;
+        }
+        return real_file_operations::fwrite(ptr, size, count, stream);
+    }
+    ssize_t pread(int fd, void* buf, size_t count, off_t offset) override {
+        if (fail_pread_) {
+            errno = EIO;
+            return -1;
+        }
+        return real_file_operations::pread(fd, buf, count, offset);
+    }
+
+    std::atomic_bool fail_fwrite_{false};
+    std::atomic_bool fail_pread_{false};
+};
+
+const boost::filesystem::path wal_a{"pwal_0000.0001"};
+const boost::filesystem::path wal_b{"pwal_0001.0001"};
+const boost::filesystem::path locator{"pwal_0000.compacted.locator"};
+const boost::filesystem::path compacted{"pwal_0000.compacted"};
+const boost::filesystem::path blob_a{"blob/dir_00/0000000000000001.blob"};
+const boost::filesystem::path blob_b{"blob/dir_01/0000000000000002.blob"};
+const boost::filesystem::path blob_c{"blob/dir_02/0000000000000003.blob"};
+const boost::filesystem::path not_blob{"blob/dir_00/note.txt"};
+
+} // namespace
+
+class remote_recovery_test : public ::testing::Test {
+protected:
+    void SetUp() override {
+        boost::filesystem::remove_all(base_location);
+        boost::filesystem::create_directories(source_dir() / "blob");
+        boost::filesystem::create_directories(log_dir() / "blob");
+        ASSERT_TRUE(local_client_.connect().success);
+    }
+
+    void TearDown() override {
+        boost::filesystem::remove_all(base_location);
+    }
+
+    static boost::filesystem::path source_dir() {
+        return boost::filesystem::path{base_location} / "source";
+    }
+
+    static boost::filesystem::path log_dir() {
+        return boost::filesystem::path{base_location} / "log";
+    }
+
+    static void write_source_file(boost::filesystem::path const& relative_path, std::size_t size) {
+        boost::filesystem::path const path = source_dir() / relative_path;
+        boost::filesystem::create_directories(path.parent_path());
+        std::ofstream out{path.string(), std::ios::binary};
+        out << std::string(size, 'x');
+    }
+
+    // Puts two WAL files, a locator file, a compacted WAL file, three BLOB files and one file that is not a BLOB
+    // file on the source side. Each BLOB file has 10 bytes
+    static void write_all_source_files() {
+        write_source_file(wal_a, 1);
+        write_source_file(wal_b, 1);
+        write_source_file(locator, 1);
+        write_source_file(compacted, 1);
+        write_source_file(blob_a, 10);
+        write_source_file(blob_b, 10);
+        write_source_file(blob_c, 10);
+        write_source_file(not_blob, 10);
+    }
+
+    static transfer_targets all_targets() {
+        transfer_targets targets{};
+        targets.ok = true;
+        targets.wal_files = {{wal_a, 1}, {wal_b, 1}};
+        targets.locator_files = {{locator, 1}};
+        targets.compacted_files = {{compacted, 1}};
+        return targets;
+    }
+
+    // Waits until the condition holds. Returns true if it holds by the limit
+    static bool wait_for(std::function<bool()> const& condition) {
+        std::chrono::steady_clock::time_point const deadline = std::chrono::steady_clock::now() + wait_limit;
+        while (! condition()) {
+            if (std::chrono::steady_clock::now() > deadline) {
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return true;
+    }
+
+    bool wait_for_completed_pull(boost::filesystem::path const& path) {
+        return wait_for([this, &path] {
+            std::vector<boost::filesystem::path> const completed = control_.completed_pulls();
+            return std::find(completed.begin(), completed.end(), path) != completed.end();
+        });
+    }
+
+    static constexpr std::uint64_t large_capacity = 1000;
+
+    local_copy_transfer_control control_{};
+    local_copy_startup_file_transfer_client local_client_{source_dir(), log_dir(), control_};
+    holding_listing_client client_{local_client_};
+    real_file_operations real_ops_{};
+};
+
+// The files of all the kinds arrive, and the transfer completes successfully. The WAL files enter the input queue,
+// and the queue is closed. The state of the compacted WAL files becomes written. The file that is not a BLOB file
+// is not pulled. stop() after the success changes neither the queue nor the state.
+TEST_F(remote_recovery_test, pulls_the_files_of_all_kinds) {
+    write_all_source_files();
+    remote_recovery recovery(client_, log_dir(), real_ops_);
+
+    recovery.start_blob_listing();
+    recovery.start_pulls(all_targets(), large_capacity);
+
+    EXPECT_TRUE(recovery.wait_until_finished());
+    EXPECT_FALSE(recovery.failed());
+    for (boost::filesystem::path const& path : {wal_a, wal_b, locator, compacted, blob_a, blob_b, blob_c}) {
+        EXPECT_TRUE(boost::filesystem::exists(log_dir() / path)) << path.string();
+    }
+    EXPECT_FALSE(boost::filesystem::exists(log_dir() / not_blob));
+    EXPECT_EQ(control_.completed_pulls().size(), 7U);
+
+    std::set<boost::filesystem::path> queued{};
+    while (std::optional<scan_input> input = recovery.wal_file_queue().pop()) {
+        queued.emplace(input->path());
+    }
+    EXPECT_EQ(queued, (std::set<boost::filesystem::path>{log_dir() / wal_a, log_dir() / wal_b}));
+    EXPECT_EQ(recovery.compacted_file_state()->load(), file_write_state::written);
+
+    recovery.stop();
+    recovery.stop();
+    EXPECT_FALSE(recovery.wal_file_queue().aborted());
+    EXPECT_EQ(recovery.compacted_file_state()->load(), file_write_state::written);
+    EXPECT_FALSE(recovery.failed());
+}
+
+// The files are pulled in the order of the kinds (the WAL files, the locator file, the compacted WAL file, the
+// BLOB files). Within a kind, they are pulled in the given order. Checked with one pull at a time.
+TEST_F(remote_recovery_test, pulls_in_the_order_of_the_kinds) {
+    write_all_source_files();
+    control_.set_max_concurrent_pulls(1);
+    remote_recovery recovery(client_, log_dir(), real_ops_);
+
+    recovery.start_blob_listing();
+    recovery.start_pulls(all_targets(), large_capacity);
+
+    EXPECT_TRUE(recovery.wait_until_finished());
+    EXPECT_EQ(control_.completed_pulls(),
+              (std::vector<boost::filesystem::path>{wal_a, wal_b, locator, compacted, blob_a, blob_b, blob_c}));
+}
+
+// A WAL file enters the input queue only after its pull succeeds. The queue is not closed until all the WAL files
+// have entered it.
+TEST_F(remote_recovery_test, wal_file_enters_the_queue_only_after_its_pull_succeeds) {
+    write_all_source_files();
+    control_.hold_pull(wal_a);
+    remote_recovery recovery(client_, log_dir(), real_ops_);
+
+    recovery.start_blob_listing();
+    recovery.start_pulls(all_targets(), large_capacity);
+
+    std::optional<scan_input> first = recovery.wal_file_queue().pop();
+    ASSERT_TRUE(first.has_value());
+    EXPECT_EQ(first->path(), log_dir() / wal_b);
+
+    // the pull of wal_a is held. The queue is empty and not closed, so pop waits
+    std::future<std::optional<scan_input>> waiting =
+            std::async(std::launch::async, [&recovery] { return recovery.wal_file_queue().pop(); });
+    EXPECT_EQ(waiting.wait_for(wait_check_time), std::future_status::timeout);
+
+    control_.release_pull(wal_a);
+
+    std::optional<scan_input> second = waiting.get();
+    ASSERT_TRUE(second.has_value());
+    EXPECT_EQ(second->path(), log_dir() / wal_a);
+    EXPECT_FALSE(recovery.wal_file_queue().pop().has_value());
+    EXPECT_FALSE(recovery.wal_file_queue().aborted());
+    EXPECT_TRUE(recovery.wait_until_finished());
+}
+
+// If there is no WAL file, the input queue is closed at start_pulls() (without waiting for the other pulls).
+TEST_F(remote_recovery_test, queue_is_closed_at_the_start_if_there_is_no_wal_file) {
+    write_all_source_files();
+    control_.hold_pull(compacted);
+    transfer_targets targets = all_targets();
+    targets.wal_files.clear();
+    remote_recovery recovery(client_, log_dir(), real_ops_);
+
+    recovery.start_blob_listing();
+    recovery.start_pulls(targets, large_capacity);
+
+    EXPECT_FALSE(recovery.wal_file_queue().pop().has_value());
+    EXPECT_FALSE(recovery.wal_file_queue().aborted());
+    EXPECT_EQ(recovery.compacted_file_state()->load(), file_write_state::writing);
+
+    control_.release_pull(compacted);
+    EXPECT_TRUE(recovery.wait_until_finished());
+    EXPECT_EQ(recovery.compacted_file_state()->load(), file_write_state::written);
+}
+
+// If there is no compacted WAL file, the state becomes written at start_pulls().
+TEST_F(remote_recovery_test, state_becomes_written_at_the_start_if_there_is_no_compacted_file) {
+    write_all_source_files();
+    control_.hold_pull(wal_a);
+    transfer_targets targets = all_targets();
+    targets.locator_files.clear();
+    targets.compacted_files.clear();
+    remote_recovery recovery(client_, log_dir(), real_ops_);
+
+    EXPECT_EQ(recovery.compacted_file_state()->load(), file_write_state::writing);
+    recovery.start_blob_listing();
+    recovery.start_pulls(targets, large_capacity);
+
+    EXPECT_EQ(recovery.compacted_file_state()->load(), file_write_state::written);
+
+    control_.release_pull(wal_a);
+    EXPECT_TRUE(recovery.wait_until_finished());
+}
+
+// If there are multiple compacted WAL files, the state stays writing until all their pulls succeed.
+TEST_F(remote_recovery_test, state_stays_writing_until_all_the_compacted_files_are_pulled) {
+    boost::filesystem::path const second_compacted{"pwal_0001.compacted"};
+    write_all_source_files();
+    write_source_file(second_compacted, 1);
+    control_.hold_pull(second_compacted);
+    transfer_targets targets = all_targets();
+    targets.compacted_files.push_back({second_compacted, 1});
+    remote_recovery recovery(client_, log_dir(), real_ops_);
+
+    recovery.start_blob_listing();
+    recovery.start_pulls(targets, large_capacity);
+
+    ASSERT_TRUE(wait_for_completed_pull(compacted));
+    ASSERT_TRUE(control_.wait_for_pull_start(second_compacted, wait_limit));
+    EXPECT_EQ(recovery.compacted_file_state()->load(), file_write_state::writing);
+
+    control_.release_pull(second_compacted);
+    EXPECT_TRUE(recovery.wait_until_finished());
+    EXPECT_EQ(recovery.compacted_file_state()->load(), file_write_state::written);
+}
+
+// The BLOB files are pulled without waiting for the listing to complete.
+TEST_F(remote_recovery_test, blob_files_are_pulled_before_the_listing_completes) {
+    write_all_source_files();
+    control_.set_list_chunk_size(1);
+    client_.hold_listing_before_chunk(1);
+    remote_recovery recovery(client_, log_dir(), real_ops_);
+
+    recovery.start_blob_listing();
+    recovery.start_pulls(all_targets(), large_capacity);
+
+    // the listing is held after passing one chunk. The BLOB file in that chunk arrives
+    ASSERT_TRUE(client_.wait_for_listing_held(wait_limit));
+    EXPECT_TRUE(wait_for_completed_pull(blob_a));
+    EXPECT_FALSE(boost::filesystem::exists(log_dir() / blob_c));
+
+    client_.release_listing();
+    EXPECT_TRUE(recovery.wait_until_finished());
+    EXPECT_TRUE(boost::filesystem::exists(log_dir() / blob_c));
+}
+
+// If a pull fails, the transfer is cancelled: the input queue is aborted, the state becomes failed, and the
+// remaining files are not pulled.
+TEST_F(remote_recovery_test, pull_failure_cancels_the_transfer) {
+    write_all_source_files();
+    control_.set_max_concurrent_pulls(1);
+    control_.fail_pull(wal_b, "injected pull failure");
+    remote_recovery recovery(client_, log_dir(), real_ops_);
+
+    recovery.start_blob_listing();
+    recovery.start_pulls(all_targets(), large_capacity);
+
+    EXPECT_FALSE(recovery.wait_until_finished());
+    EXPECT_TRUE(recovery.failed());
+    EXPECT_TRUE(recovery.wal_file_queue().aborted());
+    EXPECT_FALSE(recovery.wal_file_queue().pop().has_value());
+    EXPECT_EQ(recovery.compacted_file_state()->load(), file_write_state::failed);
+    EXPECT_EQ(control_.completed_pulls(), (std::vector<boost::filesystem::path>{wal_a}));
+}
+
+// The state becomes failed also by a failure after the pull of the compacted WAL file has succeeded.
+TEST_F(remote_recovery_test, failure_after_the_compacted_file_is_pulled_makes_the_state_failed) {
+    write_all_source_files();
+    control_.set_max_concurrent_pulls(1);
+    control_.fail_pull(blob_b, "injected pull failure");
+    remote_recovery recovery(client_, log_dir(), real_ops_);
+
+    recovery.start_blob_listing();
+    recovery.start_pulls(all_targets(), large_capacity);
+
+    EXPECT_FALSE(recovery.wait_until_finished());
+    EXPECT_TRUE(recovery.failed());
+    EXPECT_EQ(recovery.compacted_file_state()->load(), file_write_state::failed);
+}
+
+// If the listing fails, the transfer is cancelled. The pull threads also stop.
+TEST_F(remote_recovery_test, listing_failure_cancels_the_transfer) {
+    write_all_source_files();
+    control_.fail_list_files("blob", "injected listing failure");
+    remote_recovery recovery(client_, log_dir(), real_ops_);
+
+    recovery.start_blob_listing();
+    recovery.start_pulls(all_targets(), large_capacity);
+
+    EXPECT_FALSE(recovery.wait_until_finished());
+    EXPECT_TRUE(recovery.failed());
+    EXPECT_TRUE(recovery.wal_file_queue().aborted());
+    EXPECT_EQ(recovery.compacted_file_state()->load(), file_write_state::failed);
+}
+
+// If the total size of the BLOB files received so far exceeds the capacity at start_pulls(), start_pulls() throws
+// and cancels the transfer.
+TEST_F(remote_recovery_test, start_pulls_throws_if_the_blob_files_already_exceed_the_capacity) {
+    write_all_source_files();
+    control_.set_list_chunk_size(1);
+    client_.hold_listing_before_chunk(2);
+    remote_recovery recovery(client_, log_dir(), real_ops_);
+
+    recovery.start_blob_listing();
+    // wait until two chunks, which include one BLOB file (10 bytes), have been received
+    ASSERT_TRUE(client_.wait_for_listing_held(wait_limit));
+
+    EXPECT_THROW(recovery.start_pulls(all_targets(), 9), limestone_exception);
+
+    EXPECT_TRUE(recovery.failed());
+    EXPECT_TRUE(recovery.wal_file_queue().aborted());
+    EXPECT_EQ(recovery.compacted_file_state()->load(), file_write_state::failed);
+    EXPECT_TRUE(control_.completed_pulls().empty());
+}
+
+// If the BLOB files received after start_pulls() make the total size exceed the capacity, the transfer is
+// cancelled.
+TEST_F(remote_recovery_test, blob_files_exceeding_the_capacity_after_the_start_cancel_the_transfer) {
+    write_all_source_files();
+    client_.hold_listing_before_chunk(0);
+    remote_recovery recovery(client_, log_dir(), real_ops_);
+
+    recovery.start_blob_listing();
+    ASSERT_TRUE(client_.wait_for_listing_held(wait_limit));
+    // the three BLOB files have 30 bytes in total. The capacity is one byte less
+    recovery.start_pulls(all_targets(), 29);
+    client_.release_listing();
+
+    EXPECT_FALSE(recovery.wait_until_finished());
+    EXPECT_TRUE(recovery.failed());
+    EXPECT_FALSE(boost::filesystem::exists(log_dir() / blob_c));
+}
+
+// If the total size is exactly the capacity, the transfer succeeds.
+TEST_F(remote_recovery_test, blob_files_of_exactly_the_capacity_are_pulled) {
+    write_all_source_files();
+    remote_recovery recovery(client_, log_dir(), real_ops_);
+
+    recovery.start_blob_listing();
+    recovery.start_pulls(all_targets(), 30);
+
+    EXPECT_TRUE(recovery.wait_until_finished());
+    EXPECT_TRUE(boost::filesystem::exists(log_dir() / blob_c));
+}
+
+// If appending to the list file of the BLOB files fails, the transfer is cancelled.
+TEST_F(remote_recovery_test, failure_of_appending_to_the_blob_list_file_cancels_the_transfer) {
+    write_all_source_files();
+    failing_file_operations ops{};
+    ops.fail_fwrite_ = true;
+    remote_recovery recovery(client_, log_dir(), ops);
+
+    recovery.start_blob_listing();
+    recovery.start_pulls(all_targets(), large_capacity);
+
+    EXPECT_FALSE(recovery.wait_until_finished());
+    EXPECT_TRUE(recovery.failed());
+}
+
+// If reading the list file of the BLOB files fails (an exception inside a pull thread), the transfer is cancelled.
+TEST_F(remote_recovery_test, failure_of_reading_the_blob_list_file_cancels_the_transfer) {
+    write_all_source_files();
+    failing_file_operations ops{};
+    ops.fail_pread_ = true;
+    remote_recovery recovery(client_, log_dir(), ops);
+
+    recovery.start_blob_listing();
+    recovery.start_pulls(all_targets(), large_capacity);
+
+    EXPECT_FALSE(recovery.wait_until_finished());
+    EXPECT_TRUE(recovery.failed());
+    EXPECT_EQ(recovery.compacted_file_state()->load(), file_write_state::failed);
+}
+
+// stop() before the completion cancels the rest of the transfer and waits for the threads to end. It is not
+// recorded as a failure.
+TEST_F(remote_recovery_test, stop_before_the_completion_cancels_the_transfer) {
+    write_all_source_files();
+    control_.hold_pull(wal_a);
+    remote_recovery recovery(client_, log_dir(), real_ops_);
+    recovery.start_blob_listing();
+    recovery.start_pulls(all_targets(), large_capacity);
+    ASSERT_TRUE(control_.wait_for_pull_start(wal_a, wait_limit));
+
+    recovery.stop();
+
+    EXPECT_FALSE(recovery.wait_until_finished());
+    EXPECT_FALSE(recovery.failed());
+    EXPECT_TRUE(recovery.wal_file_queue().aborted());
+    EXPECT_EQ(recovery.compacted_file_state()->load(), file_write_state::failed);
+    EXPECT_FALSE(boost::filesystem::exists(log_dir() / wal_a));
+}
+
+// stop() before start_pulls() cancels the listing and waits for the listing thread to end.
+TEST_F(remote_recovery_test, stop_before_start_pulls_cancels_the_listing) {
+    write_all_source_files();
+    client_.hold_listing_before_chunk(0);
+    remote_recovery recovery(client_, log_dir(), real_ops_);
+    recovery.start_blob_listing();
+    ASSERT_TRUE(client_.wait_for_listing_held(wait_limit));
+
+    recovery.stop();
+
+    EXPECT_FALSE(recovery.failed());
+    EXPECT_TRUE(recovery.wal_file_queue().aborted());
+}
+
+// For an object that has started no thread, neither stop() nor the destruction does anything.
+TEST_F(remote_recovery_test, stop_without_start_returns) {
+    {
+        remote_recovery recovery(client_, log_dir(), real_ops_);
+        recovery.stop();
+        EXPECT_FALSE(recovery.failed());
+    }
+    {
+        remote_recovery recovery(client_, log_dir(), real_ops_);
+    }
+}
+
+// Even if the object is destroyed without stop(), the destructor cancels the transfer and waits for the threads
+// to end.
+TEST_F(remote_recovery_test, destructor_stops_the_threads) {
+    write_all_source_files();
+    control_.hold_pull(wal_a);
+    std::shared_ptr<std::atomic<file_write_state>> state{};
+    {
+        remote_recovery recovery(client_, log_dir(), real_ops_);
+        state = recovery.compacted_file_state();
+        recovery.start_blob_listing();
+        recovery.start_pulls(all_targets(), large_capacity);
+        ASSERT_TRUE(control_.wait_for_pull_start(wal_a, wait_limit));
+    }
+
+    EXPECT_EQ(state->load(), file_write_state::failed);
+    EXPECT_FALSE(boost::filesystem::exists(log_dir() / wal_a));
+}
+
+// If the list file of the BLOB files already exists, start_blob_listing() throws. No thread is started.
+TEST_F(remote_recovery_test, start_blob_listing_throws_if_the_blob_list_file_exists) {
+    {
+        std::ofstream existing((log_dir() / "blob" / "remote_recovery_blob_list").string());
+        existing << "existing";
+    }
+    remote_recovery recovery(client_, log_dir(), real_ops_);
+
+    EXPECT_THROW(recovery.start_blob_listing(), limestone_io_exception);
+}
+
+// start_pulls() before start_blob_listing() aborts with a FATAL log.
+TEST_F(remote_recovery_test, start_pulls_before_start_blob_listing_aborts) {
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    remote_recovery recovery(client_, log_dir(), real_ops_);
+
+    EXPECT_DEATH(recovery.start_pulls(all_targets(), large_capacity),
+                 "start_pulls\\(\\) is called before start_blob_listing\\(\\)");
+}
+
+} // namespace limestone::testing
