@@ -67,7 +67,7 @@ public:
      * @throws limestone_io_exception if the file cannot be created (including when a file already exists at the
      * path)
      */
-    blob_list_file(boost::filesystem::path const& file_path, file_operations& ops);
+    blob_list_file(boost::filesystem::path file_path, file_operations& ops);
 
     /**
      * @brief Closes the list file. It does not remove the file.

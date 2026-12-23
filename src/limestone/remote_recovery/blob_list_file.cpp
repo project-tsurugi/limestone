@@ -22,17 +22,19 @@
 #include <cerrno>
 #include <cstring>
 #include <string>
+#include <utility>
 
 #include <limestone_exception_helper.h>
 
 namespace limestone::internal {
 
-blob_list_file::blob_list_file(boost::filesystem::path const& file_path, file_operations& ops)
-    : ops_(ops), file_path_(file_path) {
-    // "x" is the exclusive creation: it fails if the file already exists, so what a previous run left is not
-    // overwritten silently. "+" opens the file for both reading and writing, and the same descriptor is used for
-    // reading. The path is not opened again, so what is read is always the file created here
-    file_ = ops_.fopen(file_path_.c_str(), "w+x");  // NOLINT(*-owning-memory)
+blob_list_file::blob_list_file(boost::filesystem::path file_path, file_operations& ops)
+    : ops_(ops),
+      file_path_(std::move(file_path)),
+      // "x" is the exclusive creation: it fails if the file already exists, so what a previous run left is not
+      // overwritten silently. "+" opens the file for both reading and writing, and the same descriptor is used for
+      // reading. The path is not opened again, so what is read is always the file created here
+      file_(ops_.fopen(file_path_.c_str(), "w+x")) {  // NOLINT(*-owning-memory)
     if (file_ == nullptr) {
         LOG_AND_THROW_IO_EXCEPTION("Failed to create the list file of the BLOB files: " + file_path_.string(), errno);
     }
