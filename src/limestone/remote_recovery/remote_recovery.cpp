@@ -22,9 +22,9 @@
 
 namespace limestone::internal {
 
-remote_recovery::remote_recovery(startup_file_transfer_client_base& client, boost::filesystem::path log_dir,
-                                 file_operations& ops)
-    : client_(client),
+remote_recovery::remote_recovery(std::unique_ptr<startup_file_transfer_client_base> client,
+                                 boost::filesystem::path log_dir, file_operations& ops)
+    : client_(std::move(client)),
       log_dir_(std::move(log_dir)),
       ops_(ops),
       blob_file_resolver_(log_dir_),
@@ -37,6 +37,45 @@ remote_recovery::~remote_recovery() noexcept {
         LOG_LP(ERROR) << "Failed to stop the remote recovery: " << e.what();
     } catch (...) {
         LOG_LP(ERROR) << "Failed to stop the remote recovery: unknown exception";
+    }
+}
+
+void remote_recovery::connect() {
+    startup_file_transfer_client_base::operation_result const result = client_->connect();
+    if (! result.success) {
+        cancel_as_failure({"connect", {}, result.error_message});
+        LOG_AND_THROW_EXCEPTION("Failed to connect to the source server: " + result.error_message);
+    }
+    {
+        std::scoped_lock<std::mutex> const lock(mutex_);
+        connected_ = true;
+    }
+}
+
+std::vector<remote_file_entry> remote_recovery::list_root_files() {
+    boost::filesystem::path const root_dir{"."};
+    std::vector<remote_file_entry> received{};
+    startup_file_transfer_client_base::entries_callback_type const callback =
+            [&received](std::vector<remote_file_entry> const& entries) {
+                received.insert(received.end(), entries.begin(), entries.end());
+                return true;
+            };
+    startup_file_transfer_client_base::operation_result const result =
+            client_->list_files(root_dir, false, callback);
+    if (! result.success) {
+        cancel_as_failure({"list", root_dir, result.error_message});
+        LOG_AND_THROW_EXCEPTION("Failed to list the log directory of the source server: " + result.error_message);
+    }
+    return received;
+}
+
+void remote_recovery::pull_control_files(std::vector<remote_file_entry> const& control_files) {
+    for (remote_file_entry const& entry : control_files) {
+        startup_file_transfer_client_base::operation_result const result = client_->pull(entry.path, entry.path);
+        if (! result.success) {
+            cancel_as_failure({"pull", entry.path, result.error_message});
+            LOG_AND_THROW_EXCEPTION("Failed to pull " + entry.path.string() + ": " + result.error_message);
+        }
     }
 }
 
@@ -62,10 +101,10 @@ void remote_recovery::start_pulls(transfer_targets const& targets, std::uint64_t
         LOG_LP(FATAL) << "start_pulls() is called before start_blob_listing()";
     }
     if (! blob_space_budget_.set_capacity(blob_capacity)) {
-        cancel_as_failure();
-        LOG_AND_THROW_EXCEPTION("The total size of the BLOB files of the source server ("
-                + std::to_string(blob_space_budget_.total_size())
-                + " bytes) exceeds the capacity available for them (" + std::to_string(blob_capacity) + " bytes)");
+        std::string const cause = "the total size of the BLOB files (" + std::to_string(blob_space_budget_.total_size())
+                + " bytes) exceeds the capacity available for them (" + std::to_string(blob_capacity) + " bytes)";
+        cancel_as_failure({"list", blob_file_resolver_.get_blob_root().filename(), cause});
+        LOG_AND_THROW_EXCEPTION("Failed to list the blob directory of the source server: " + cause);
     }
 
     bool no_wal_files = false;
@@ -98,7 +137,7 @@ void remote_recovery::start_pulls(transfer_targets const& targets, std::uint64_t
         mark_compacted_files_written();
     }
 
-    std::size_t const thread_count = client_.max_concurrent_pulls();
+    std::size_t const thread_count = client_->max_concurrent_pulls();
     {
         std::scoped_lock<std::mutex> const lock(mutex_);
         for (std::size_t i = 0; i < thread_count; ++i) {
@@ -109,6 +148,8 @@ void remote_recovery::start_pulls(transfer_targets const& targets, std::uint64_t
 }
 
 void remote_recovery::stop() {
+    // the cancellation (which includes the disconnection) is done after releasing mutex_. So whether to cancel is
+    // decided inside the lock and carried out in a local variable
     bool cancel = false;
     {
         std::scoped_lock<std::mutex> const lock(mutex_);
@@ -116,8 +157,8 @@ void remote_recovery::stop() {
             return;
         }
         stopped_ = true;
-        if (! blob_list_file_) {
-            // no thread has been started, so there is nothing to stop
+        if (! connected_) {
+            // not connected, so no thread has been started and there is nothing to stop
             return;
         }
         // a pull thread ends without a cancellation only when it has read the list file of the BLOB files to
@@ -147,9 +188,9 @@ bool remote_recovery::wait_until_finished() {
     return ! cancelled_;
 }
 
-bool remote_recovery::failed() const {
+std::optional<transfer_failure> remote_recovery::failure() const {
     std::scoped_lock<std::mutex> const lock(mutex_);
-    return failed_;
+    return failure_;
 }
 
 input_file_queue& remote_recovery::wal_file_queue() noexcept {
@@ -167,10 +208,10 @@ void remote_recovery::run_listing_thread() noexcept {
         list_blob_files();
     } catch (std::exception const& e) {
         LOG_LP(ERROR) << "The listing of the BLOB files failed: " << e.what();
-        cancel_as_failure();
+        cancel_as_failure({"list", blob_file_resolver_.get_blob_root().filename(), e.what()});
     } catch (...) {
         LOG_LP(ERROR) << "The listing of the BLOB files failed: unknown exception";
-        cancel_as_failure();
+        cancel_as_failure({"list", blob_file_resolver_.get_blob_root().filename(), "unknown exception"});
     }
     finish_thread();
 }
@@ -182,22 +223,31 @@ void remote_recovery::run_pull_thread() noexcept {
         pull_files();
     } catch (std::exception const& e) {
         LOG_LP(ERROR) << "The pull of the files failed: " << e.what();
-        cancel_as_failure();
+        cancel_as_failure({"pull", {}, e.what()});
     } catch (...) {
         LOG_LP(ERROR) << "The pull of the files failed: unknown exception";
-        cancel_as_failure();
+        cancel_as_failure({"pull", {}, "unknown exception"});
     }
     finish_thread();
 }
 
 void remote_recovery::list_blob_files() {
+    boost::filesystem::path const blob_dir = blob_file_resolver_.get_blob_root().filename();
     startup_file_transfer_client_base::entries_callback_type const callback =
             [this](std::vector<remote_file_entry> const& entries) { return append_blob_entries(entries); };
-    startup_file_transfer_client_base::operation_result const result =
-            client_.list_files(blob_file_resolver_.get_blob_root().filename(), true, callback);
+    startup_file_transfer_client_base::operation_result const result = client_->list_files(blob_dir, true, callback);
     if (! result.success) {
         LOG_LP(ERROR) << "Failed to list the blob directory of the source server: " << result.error_message;
-        cancel_as_failure();
+        // if the callback aborted the listing by returning false, use the cause that the callback left.
+        // list_files() tells only that the listing was aborted
+        std::string cause = result.error_message;
+        {
+            std::scoped_lock<std::mutex> const lock(mutex_);
+            if (! listing_callback_error_.empty()) {
+                cause = listing_callback_error_;
+            }
+        }
+        cancel_as_failure({"list", blob_dir, cause});
         return;
     }
     blob_list_file_->finish();
@@ -219,9 +269,12 @@ bool remote_recovery::append_blob_entries(std::vector<remote_file_entry> const& 
                 continue;
             }
             if (! blob_space_budget_.add(entry.size)) {
-                LOG_LP(ERROR) << "The total size of the BLOB files of the source server ("
-                              << blob_space_budget_.total_size()
-                              << " bytes) exceeds the capacity available for them";
+                std::string const cause = "the total size of the BLOB files ("
+                        + std::to_string(blob_space_budget_.total_size())
+                        + " bytes) exceeds the capacity available for them";
+                LOG_LP(ERROR) << "Failed to process the listing of the BLOB files: " << cause;
+                std::scoped_lock<std::mutex> const lock(mutex_);
+                listing_callback_error_ = cause;
                 return false;
             }
             paths.emplace_back(entry.path);
@@ -229,9 +282,13 @@ bool remote_recovery::append_blob_entries(std::vector<remote_file_entry> const& 
         blob_list_file_->append(paths);
     } catch (std::exception const& e) {
         LOG_LP(ERROR) << "Failed to process the listing of the BLOB files: " << e.what();
+        std::scoped_lock<std::mutex> const lock(mutex_);
+        listing_callback_error_ = e.what();
         return false;
     } catch (...) {
         LOG_LP(ERROR) << "Failed to process the listing of the BLOB files: unknown exception";
+        std::scoped_lock<std::mutex> const lock(mutex_);
+        listing_callback_error_ = "unknown exception";
         return false;
     }
     return true;
@@ -243,10 +300,10 @@ void remote_recovery::pull_files() {
         if (! item) {
             return;
         }
-        startup_file_transfer_client_base::operation_result const result = client_.pull(item->path, item->path);
+        startup_file_transfer_client_base::operation_result const result = client_->pull(item->path, item->path);
         if (! result.success) {
             LOG_LP(ERROR) << "Failed to pull " << item->path.string() << ": " << result.error_message;
-            cancel_as_failure();
+            cancel_as_failure({"pull", item->path, result.error_message});
             return;
         }
         apply_pull_success(*item);
@@ -310,7 +367,7 @@ void remote_recovery::mark_compacted_files_written() {
     compacted_file_state_->compare_exchange_strong(expected, file_write_state::written);
 }
 
-void remote_recovery::cancel_as_failure() {
+void remote_recovery::cancel_as_failure(transfer_failure failure) {
     {
         std::scoped_lock<std::mutex> const lock(mutex_);
         if (cancelled_) {
@@ -319,7 +376,8 @@ void remote_recovery::cancel_as_failure() {
             return;
         }
         cancelled_ = true;
-        failed_ = true;
+        // only the first failure is recorded
+        failure_ = std::move(failure);
     }
     cancel_transfers();
 }
@@ -331,8 +389,18 @@ void remote_recovery::cancel_transfers() {
     if (blob_list_file_) {
         blob_list_file_->abort();
     }
+    // disconnect after releasing mutex_. The disconnection may take time, and the other threads must not be kept
+    // from taking mutex_ during it. So whether it is connected is read inside the lock beforehand
+    bool connected = false;
+    {
+        std::scoped_lock<std::mutex> const lock(mutex_);
+        connected = connected_;
+    }
+    if (! connected) {
+        return;
+    }
     // the pull() and list_files() calls in progress return as failures when disconnected
-    startup_file_transfer_client_base::operation_result const result = client_.disconnect();
+    startup_file_transfer_client_base::operation_result const result = client_->disconnect();
     if (! result.success) {
         LOG_LP(ERROR) << "Failed to disconnect from the source server: " << result.error_message;
     }

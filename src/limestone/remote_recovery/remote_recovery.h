@@ -42,29 +42,29 @@
 namespace limestone::internal {
 
 /**
- * @brief リモートからのリカバリの転送の、失敗の内容。
+ * @brief The failure of the transfer of the remote recovery.
  */
 struct transfer_failure {
-    /// 失敗した操作 ("connect"、"list"、"pull")。
+    /// The operation that failed ("connect", "list" or "pull").
     std::string operation{};
-    /// 操作の対象のファイルかディレクトリ (起点サーバのログディレクトリからの相対パス)。なければ空。
+    /// The file or the directory that the operation was for (the path relative to the log directory of the source
+    /// server). Empty if there is none.
     boost::filesystem::path target{};
-    /// 原因。
+    /// The cause.
     std::string cause{};
 };
 
 /**
- * @brief The part of the remote recovery that transfers files in background threads.
- * @details 接続、ログディレクトリ直下の一覧の取得、制御用のファイルの pull は、呼んだスレッドの上で行う
- * (connect()、list_root_files()、pull_control_files())。その後の、blob ディレクトリの一覧の取得と、残りの
- * ファイルの pull は、裏のスレッドで行う。
+ * @brief The transfer of the files in the remote recovery.
+ * @details The connection, the listing of the files directly under the log directory and the pulls of the control
+ * files run on the calling thread (connect(), list_root_files(), pull_control_files()). The listing of the blob
+ * directory and the pulls of the remaining files, which follow them, run on background threads.
  * One listing thread appends the paths of the BLOB files received in the listing to the list file of the BLOB
  * files. The pull threads pull the WAL files and the carry file, the locator files, the compacted WAL files and
  * the BLOB files, in this order. Within a kind, the files are pulled in the given order.
- * If any operation fails, the rest of the transfer is cancelled.
- * どれかの操作が失敗すると、最初の失敗の内容を記録する (failure())。
- * connect()、list_root_files()、pull_control_files()、start_blob_listing()、start_pulls()、stop() は、同じ 1 つの
- * スレッドから呼ぶこと。ほかの関数は、どのスレッドからも呼べる。
+ * If any operation fails, the rest of the transfer is cancelled, and the first failure is recorded (failure()).
+ * connect(), list_root_files(), pull_control_files(), start_blob_listing(), start_pulls() and stop() must be called
+ * from one and the same thread. The other functions can be called from any thread.
  */
 class remote_recovery {
 public:
@@ -73,7 +73,7 @@ public:
 
     /**
      * @brief Makes the object. It does not start any thread.
-     * @param client クライアント。まだ接続していないもの
+     * @param client the client, not connected yet
      * @param log_dir the log directory of the server being started
      * @param ops the file operations. It must outlive this object
      */
@@ -91,25 +91,25 @@ public:
     remote_recovery& operator=(remote_recovery&&) = delete;
 
     /**
-     * @brief 起点サーバへ接続する。
-     * @throws limestone_exception 接続に失敗したとき。失敗の内容は記録される
+     * @brief Connects to the source server.
+     * @throws limestone_exception if the connection fails. The failure is recorded
      */
     void connect();
 
     /**
-     * @brief 起点サーバのログディレクトリ直下のファイルの一覧を取得する。完了までブロックする。
-     * @details connect() の後に呼ぶこと。
-     * @return 一覧 (サブディレクトリの下のファイルは含まない)
-     * @throws limestone_exception 一覧の取得に失敗したとき。失敗の内容は記録され、転送は中断される
+     * @brief Lists the files directly under the log directory of the source server. It blocks until it completes.
+     * @details It must be called after connect().
+     * @return the listing (the files under the subdirectories are not included)
+     * @throws limestone_exception if the listing fails. The failure is recorded, and the transfer is cancelled
      */
     [[nodiscard]] std::vector<remote_file_entry> list_root_files();
 
     /**
-     * @brief 制御用のファイルを、渡された順に 1 つずつ pull する。完了までブロックする。
-     * @details connect() の後に呼ぶこと。
-     * @param control_files 制御用のファイル
-     * @throws limestone_exception どれかの pull に失敗したとき。失敗の内容は記録され、転送は中断される。
-     * 残りのファイルは pull しない
+     * @brief Pulls the control files one by one in the given order. It blocks until it completes.
+     * @details It must be called after connect().
+     * @param control_files the control files
+     * @throws limestone_exception if any of the pulls fails. The failure is recorded, and the transfer is
+     * cancelled. The remaining files are not pulled
      */
     void pull_control_files(std::vector<remote_file_entry> const& control_files);
 
@@ -147,9 +147,9 @@ public:
     [[nodiscard]] bool wait_until_finished();
 
     /**
-     * @brief 最初の失敗の内容を返す。
-     * @details 記録するのは、最初の失敗だけである。完了の前の stop() による中断は、失敗ではない。
-     * @return 最初の失敗の内容。どの操作も失敗していなければ std::nullopt
+     * @brief Returns the first failure.
+     * @details Only the first failure is recorded. A cancellation by stop() before the completion is not a failure.
+     * @return the first failure. std::nullopt if no operation has failed
      */
     [[nodiscard]] std::optional<transfer_failure> failure() const;
 
@@ -211,11 +211,11 @@ private:
     bool pulls_started_{};
     /// The transfer has been cancelled (by a failure, or by stop() before the completion)
     bool cancelled_{};
-    /// connect() が成功した
+    /// connect() has succeeded
     bool connected_{};
-    /// 最初の失敗の内容
+    /// The first failure
     std::optional<transfer_failure> failure_{};
-    /// 一覧の callback が、一覧の取得を打ち切った原因。打ち切っていなければ空
+    /// The cause for which the callback of the listing aborted the listing. Empty if it has not aborted it
     std::string listing_callback_error_{};
     bool stopped_{};
 
@@ -284,14 +284,14 @@ private:
 
     /**
      * @brief Cancels the transfer as a failure. It does nothing if the transfer has already been cancelled.
-     * @param failure 失敗の内容。最初の失敗のときだけ記録する
+     * @param failure the failure. It is recorded only if it is the first one
      */
     void cancel_as_failure(transfer_failure failure);
 
     /**
      * @brief Cancels the rest of the transfer: aborts the input queue, makes the state failed, aborts the list
-     * file of the BLOB files, and disconnects (接続しているときだけ). Only the one that set cancelled_ calls it, once. It must be called
-     * without holding mutex_.
+     * file of the BLOB files, and disconnects if connected. Only the one that set cancelled_ calls it, once. It
+     * must be called without holding mutex_.
      */
     void cancel_transfers();
 
