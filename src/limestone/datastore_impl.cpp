@@ -1113,26 +1113,8 @@ blob_reference_tag_type datastore_impl::generate_reference_tag(
     return tag;
 }
 
-void datastore_impl::add_file(const boost::filesystem::path& file) noexcept {
-    std::scoped_lock<std::mutex> lock(mtx_files_);
-
-    files_.insert(file);
-}
-
-void datastore_impl::subtract_file(const boost::filesystem::path& file) {
-    std::scoped_lock<std::mutex> lock(mtx_files_);
-
-    files_.erase(file);
-}
-
-std::set<boost::filesystem::path> datastore_impl::get_files() {
-    std::scoped_lock<std::mutex> lock(mtx_files_);
-
-    return files_;
-}
-
-const std::set<boost::filesystem::path>& datastore_impl::files_for_tests() const noexcept {
-    return files_;
+limestone::internal::logdir_file_registry& datastore_impl::file_registry() noexcept {
+    return file_registry_;
 }
 
 void datastore_impl::acquire_manifest_lock(boost::filesystem::path const& location) {

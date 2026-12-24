@@ -189,8 +189,8 @@ public:
 
     [[nodiscard]] log_channel_impl* get_impl() const noexcept;
 private:
-    // Registers the session file with the datastore on the first session; the
-    // datastore side (add_file) is private and reachable only from log_channel.
+    // Registers the session file with the registry of the files in the log directory
+    // on the first session.
     void register_session_file(boost::filesystem::path const& log_file);
 
     void finalize_session_file();

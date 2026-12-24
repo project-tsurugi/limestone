@@ -247,19 +247,19 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
         if (!result_check || error) {
             impl_->create_log_directory(location_);
             internal::setup_initial_logdir(location_);
-            impl_->add_file(manifest_path);
+            impl_->file_registry().add(manifest_path);
         } else {
             int count = 0;
             // use existing log-dir
             for (const boost::filesystem::path& p : boost::filesystem::directory_iterator(location_)) {
                 if (!boost::filesystem::is_directory(p)) {
                     count++;
-                    impl_->add_file(p);
+                    impl_->file_registry().add(p);
                 }
             }
             if (count == 0) {
                 internal::setup_initial_logdir(location_);
-                impl_->add_file(manifest_path);
+                impl_->file_registry().add(manifest_path);
             }
         }
 
@@ -268,7 +268,7 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
         auto migration_info = internal::check_and_migrate_logdir_format(location_);
         impl_->set_migration_info(migration_info);
 
-        impl_->add_file(compaction_catalog_path);
+        impl_->file_registry().add(compaction_catalog_path);
         compaction_catalog_ = std::make_unique<compaction_catalog>(compaction_catalog::from_catalog_file(location_));
 
         // Orphan removal: a compaction output that the catalog does not record (the
@@ -283,7 +283,7 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
         // construction.
         for (const boost::filesystem::path& removed_orphan :
              internal::remove_orphan_compaction_files(location_, *compaction_catalog_)) {
-            impl_->subtract_file(removed_orphan);
+            impl_->file_registry().subtract(removed_orphan);
         }
 
         // Clean up the outputs a crash during the write phase left in the temporary
@@ -369,7 +369,7 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
                     LOG(ERROR) << "/:limestone:config:datastore " << err_msg;
                     throw limestone_exception(exception_type::initialization_failure, err_msg);
                 }
-                impl_->add_file(locator_path);
+                impl_->file_registry().add(locator_path);
             }
         }
 
@@ -390,7 +390,7 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
             if (impl_->file_ops().fsync_directory(location_) != 0) {
                 LOG_AND_THROW_IO_EXCEPTION("fail to fsync directory: " + location_.string(), errno);
             }
-            impl_->add_file(epoch_file_path_);
+            impl_->file_registry().add(epoch_file_path_);
         }
 
         const bool exists = boost::filesystem::exists(tmp_epoch_file_path_, error);        
@@ -619,8 +619,8 @@ void datastore::ready() {
             // Apply the renames to files_. The input of a compaction and the targets of a backup are selected
             // from files_
             for (const dblog_scan::renamed_wal_file& renamed : ds.detach_wal_files()) {
-                impl_->subtract_file(renamed.from);
-                impl_->add_file(renamed.to);
+                impl_->file_registry().subtract(renamed.from);
+                impl_->file_registry().add(renamed.to);
             }
             LOG(INFO) << "WAL rotation completed.";
         }
@@ -672,8 +672,8 @@ void datastore::start_as_replica() {
         ds.set_file_operations(impl_->file_ops());
         // Apply the renames to files_. The input of a compaction is selected from files_
         for (const dblog_scan::renamed_wal_file& renamed : ds.detach_wal_files()) {
-            impl_->subtract_file(renamed.from);
-            impl_->add_file(renamed.to);
+            impl_->file_registry().subtract(renamed.from);
+            impl_->file_registry().add(renamed.to);
         }
         LOG(INFO) << "WAL rotation completed.";
     }
@@ -956,7 +956,7 @@ std::future<void> datastore::shutdown() noexcept {
 backup& datastore::begin_backup() {
     try {
         impl_->start_backup_exclusion(blob_file_garbage_collector_.get());
-        auto tmp_files = impl_->get_files();
+        auto tmp_files = impl_->file_registry().files();
         
         // Use blob_file_scanner to add blob files to the backup target
         blob_file_scanner scanner(&impl_->blob_file_resolver());
@@ -1154,8 +1154,8 @@ rotation_result datastore::rotate_log_files() {  // NOLINT(readability-function-
                     // Orphan file: nobody has it open, so it can be renamed on the spot.
                     impl_->on_rotate_before_rename();  // for testing
                     boost::filesystem::path renamed = internal::rotate_pwal_file(target, 0);
-                    impl_->add_file(renamed);
-                    impl_->subtract_file(target);
+                    impl_->file_registry().add(renamed);
+                    impl_->file_registry().subtract(target);
                     result.add_rotated_file(renamed.filename().string());
                     VLOG_LP(log_info) << "rotated an orphan pwal file: " << target.filename().string()
                                       << " -> " << renamed.filename().string();
@@ -1222,7 +1222,7 @@ rotation_result datastore::rotate_log_files() {  // NOLINT(readability-function-
         // backup during shutdown is an anomaly).
         LOG_AND_THROW_EXCEPTION("rotation request aborted: shutdown requested while waiting for in-flight sessions");
     }
-    result.set_rotation_end_files(impl_->get_files());
+    result.set_rotation_end_files(impl_->file_registry().files());
     TRACE_END;
     return result;
 }
@@ -1242,7 +1242,7 @@ void datastore::rotate_epoch_file() {
         std::string err_msg = "Failed to rename epoch_file from " + epoch_file_path_.string() + " to " + new_file.string();
         LOG_AND_THROW_IO_EXCEPTION(err_msg, ec);
     }
-    impl_->add_file(new_file);
+    impl_->file_registry().add(new_file);
 
     // create new one
     boost::filesystem::ofstream strm{};
@@ -1584,7 +1584,7 @@ void datastore::run_online_compaction(limestone::internal::compaction_trigger tr
             if (files_in_location.find(*it) == files_in_location.end()) {
                 VLOG_LP(log_debug) << "File " << *it << " does not exist in the directory and will be removed from detached_pwals.";
                 auto p = location_ / *it;
-                impl_->subtract_file(p);
+                impl_->file_registry().subtract(p);
                 it = detached_pwals.erase(it);  // Erase and move to the next iterator
             } else {
                 ++it;  // Move to the next iterator
@@ -1613,10 +1613,10 @@ void datastore::run_online_compaction(limestone::internal::compaction_trigger tr
                                                  detached_pwals);
         // Refresh the synchronized copy of the compacted file name right after the commit.
         impl_->set_current_compacted_file_name(compaction_catalog_->get_current_compacted_file_name());
-        impl_->add_file(compacted_file);
-        impl_->add_file(location_ / locator_file_name);
+        impl_->file_registry().add(compacted_file);
+        impl_->file_registry().add(location_ / locator_file_name);
         if (output.carry_written) {
-            impl_->add_file(location_ / carry_file_name);
+            impl_->file_registry().add(location_ / carry_file_name);
         }
         VLOG_LP(log_info) << "compaction generation " << new_generation
                           << " committed (carry: " << (output.carry_written ? "yes" : "no") << ")";
@@ -1644,7 +1644,7 @@ void datastore::run_online_compaction(limestone::internal::compaction_trigger tr
                 LOG_LP(FATAL) << "failed to remove the old-generation compaction file '"
                               << old_path.string() << "': " << remove_error.message();
             }
-            impl_->subtract_file(old_path);
+            impl_->file_registry().subtract(old_path);
         }
     } catch (const std::exception& e) {
         LOG_LP(FATAL) << "online compaction failed at the publish/commit/delete phase: " << e.what();
@@ -1682,7 +1682,7 @@ void datastore::run_online_compaction(limestone::internal::compaction_trigger tr
                 continue;
             }
             // A backup enumerates the files from files_, so drop the removed file from it
-            impl_->subtract_file(detached_path);
+            impl_->file_registry().subtract(detached_path);
             ++removed_count;
         }
         LOG_LP(INFO) << "removed the detached WAL files: " << removed_count << " of " << detached_pwals.size()
@@ -1811,7 +1811,7 @@ void datastore::wait_for_blob_file_garbace_collector_for_tests() const noexcept 
 }
 
 const std::set<boost::filesystem::path>& datastore::files_for_tests() const noexcept {
-    return impl_->files_for_tests();
+    return impl_->file_registry().files_for_tests();
 }
 
 std::vector<std::unique_ptr<log_channel>> const& datastore::log_channels_for_tests() const noexcept {

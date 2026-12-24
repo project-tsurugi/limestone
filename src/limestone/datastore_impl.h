@@ -43,6 +43,7 @@
 #include "file_operations.h"
 #include "locator/locator_settings.h"
 #include "log_transfer_environment.h"
+#include "logdir_file_registry.h"
 #include "log_transfer_mode.h"
 #include "manifest.h"
 #include "replication/replica_connector.h"
@@ -415,25 +416,8 @@ public:
             blob_id_type blob_id,
             std::uint64_t transaction_id) const;
 
-    /**
-     * @brief Adds a file to the set of the files of the log directory.
-     * @param file the path of the file
-     */
-    void add_file(const boost::filesystem::path& file) noexcept;
-
-    /**
-     * @brief Removes a file from the set of the files of the log directory. The opposite of add_file().
-     * @param file the path of the file
-     */
-    void subtract_file(const boost::filesystem::path& file);
-
-    /**
-     * @brief Returns a copy of the set of the files of the log directory.
-     */
-    [[nodiscard]] std::set<boost::filesystem::path> get_files();
-
-    /// @brief returns the set of the files of the log directory without taking the mutex (test-only)
-    [[nodiscard]] const std::set<boost::filesystem::path>& files_for_tests() const noexcept;
+    /// @brief returns the registry of the files in the log directory
+    [[nodiscard]] limestone::internal::logdir_file_registry& file_registry() noexcept;
 
     /**
      * @brief Acquires the lock (flock) on the manifest file and keeps its file descriptor.
@@ -920,12 +904,8 @@ private:
     // replication/restore paths can resolve paths without using public APIs.
     std::unique_ptr<limestone::internal::blob_file_resolver> blob_file_resolver_{};
 
-    // used for backup
-    //   (old) full backup :   target is entire <files_>
-    //   (new/prusik) backup : target is rotated files, i.e. <files_> minus active log files
-    std::set<boost::filesystem::path> files_{};
-
-    std::mutex mtx_files_{};
+    // The registry of the files in the log directory
+    limestone::internal::logdir_file_registry file_registry_{};
 
     // File descriptor for file lock (flock) on the manifest file
     int fd_for_flock_{-1};
