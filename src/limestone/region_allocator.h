@@ -92,12 +92,14 @@ public:
      *
      * Probes with the given readers. The read ranges of the readers are changed, so the caller sets the returned
      * range to them again by set_range().
+     * If a reader of a file being written (created with a state function) is given, waits until the data at the
+     * positions to probe arrives.
      * @param snapshot_reader the reader of the snapshot file
      * @param compacted_reader the reader of the compacted WAL file, or nullptr if there is no such file. Writes a
      *                         FATAL log and aborts if its presence does not agree with the locator of the file
      * @return the range of the region, or nullopt if none is left
      * @throws limestone_exception if a probed entry cannot be read (the locator is invalid) or is not a data entry
-     * @throws limestone_io_exception if reading fails
+     * @throws limestone_io_exception if reading fails (under the same conditions as probe())
      */
     [[nodiscard]] std::optional<region_range> allocate(log_entry_reader& snapshot_reader,
                                                        log_entry_reader* compacted_reader);
@@ -112,13 +114,16 @@ public:
      *
      * Sets the read range to probe_size from offset and reads. If the entry does not fit in it, sets the range to the
      * number of bytes the entry needs and reads again. The only system call is pread.
+     * If a reader of a file being written (created with a state function) is given, waits until the data of the range
+     * to read arrives (while waiting, also gets the size of the file and calls the state function).
      * @param reader the reader to read with. Its read range is changed
      * @param offset the position of the beginning of the entry
      * @param file_size the size of the file (bytes): the value recorded at the end of the locator
      * @return a copy of the key_sid
      * @throws limestone_exception if offset is at or beyond the size of the file, the entry cannot be read within the
      *         size of the file, the entry type is invalid, or the entry is not a data entry (writes an ERROR log)
-     * @throws limestone_io_exception if reading fails
+     * @throws limestone_io_exception if reading fails. With a reader of a file being written, also if the state
+     *         becomes failed while waiting, or the written file is shorter than file_size
      */
     [[nodiscard]] static std::string probe(log_entry_reader& reader, std::uint64_t offset, std::uint64_t file_size);
 

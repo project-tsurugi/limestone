@@ -982,16 +982,181 @@ TEST_F(log_entry_reader_test, range_beyond_the_file_ends_at_the_file_size) {
     expect_end(reader, e1.size() + 10);
 }
 
-// set_range aborts on a reader of a file being written, and if the start position exceeds the end position. A buffer
-// size of 0 also aborts
+// For a file being written, if the start of the range has not arrived yet, waits for it. At the end of the range,
+// returns end without calling the state function
+TEST_F(log_entry_reader_test, ranged_writing_waits_for_the_range_start) {
+    std::string e1 = marker(2, 7);
+    std::string e2 = normal_entry(1, "key", "value", 7, 1);
+    std::string e3 = remove_entry(1, "key", 7, 2);
+    const std::uint64_t o3 = e1.size() + e2.size();
+    auto p = write_file(e1);
+    scripted_writer writer(p, {{e2 + e3, file_write_state::writing}});
+    log_entry_reader reader(p, 0, writer.function());
+    reader.set_range(o3, o3 + e3.size());
+    expect_entry(reader, e3, o3);
+    expect_end(reader, o3 + e3.size());
+    expect_end(reader, o3 + e3.size());
+    EXPECT_EQ(writer.calls(), 1U);
+}
+
+// For a file being written, after reading all that has arrived in the middle of the range, waits for the rest. Once
+// the data arrives up to the end of the range, the read finishes without waiting for written. After that, the range
+// can be switched to the next one to read on
+TEST_F(log_entry_reader_test, ranged_writing_ends_at_the_range_end_without_written) {
+    std::string e1 = marker(2, 7);
+    std::string e2 = normal_entry(1, "key", "value", 7, 1);
+    std::string e3 = remove_entry(1, "key", 7, 2);
+    const std::uint64_t o2 = e1.size();
+    const std::uint64_t o3 = o2 + e2.size();
+    auto p = write_file(e1 + e2.substr(0, 5));
+    scripted_writer writer(p, {{e2.substr(5), file_write_state::writing}, {e3, file_write_state::writing}});
+    log_entry_reader reader(p, 0, writer.function());
+    reader.set_range(0, o3);
+    expect_entry(reader, e1, 0);
+    expect_entry(reader, e2, o2);
+    expect_end(reader, o3);
+    // e3 has not arrived yet (the state function was called only once, when waiting for the rest of e2)
+    EXPECT_EQ(writer.calls(), 1U);
+    EXPECT_EQ(boost::filesystem::file_size(p), o3);
+    reader.set_range(o3, o3 + e3.size());
+    expect_entry(reader, e3, o3);
+    expect_end(reader, o3 + e3.size());
+    EXPECT_EQ(writer.calls(), 2U);
+    // the previous range can be read again
+    reader.set_range(o2, o3);
+    expect_entry(reader, e2, o2);
+    expect_end(reader, o3);
+    EXPECT_EQ(writer.calls(), 2U);
+}
+
+// For a file being written, when an entry crosses the end of the range, returns short_entry without waiting. The
+// entry can be read by widening the range
+TEST_F(log_entry_reader_test, ranged_writing_entry_across_the_range_end_is_short_entry) {
+    std::string e1 = marker(2, 7);
+    std::string e2 = normal_entry(1, "key", std::string(100, 'v'), 7, 1);
+    const std::uint64_t o2 = e1.size();
+    auto p = write_file(e1 + e2);
+    std::size_t calls = 0;
+    log_entry_reader reader(p, 0, [&calls]() {
+        calls++;
+        return file_write_state::writing;
+    });
+    reader.set_range(o2, o2 + 50);
+    auto r = reader.next();
+    ASSERT_EQ(r.result(), status::error);
+    ASSERT_EQ(r.error().value(), log_entry::read_error::short_entry);
+    EXPECT_EQ(r.offset(), o2);
+    EXPECT_EQ(r.required(), e2.size());
+    expect_end(reader, o2 + 50);
+    reader.set_range(o2, o2 + e2.size());
+    expect_entry(reader, e2, o2);
+    expect_end(reader, o2 + e2.size());
+    // an empty range results in end at once
+    reader.set_range(o2 + e2.size() + 100, o2 + e2.size() + 100);
+    expect_end(reader, o2 + e2.size() + 100);
+    EXPECT_EQ(calls, 0U);
+}
+
+// If the state becomes failed while waiting within the range, throws an exception without errno. Later calls throw
+// the same exception, even after the range is set again
+TEST_F(log_entry_reader_test, ranged_writing_failed_throws) {
+    std::string e1 = marker(2, 7);
+    std::string e2 = normal_entry(1, "key", "value", 7, 1);
+    auto p = write_file(e1);
+    scripted_writer writer(p, {{"", file_write_state::writing}, {"", file_write_state::failed}});
+    log_entry_reader reader(p, 0, writer.function());
+    reader.set_range(0, e1.size() + e2.size());
+    expect_entry(reader, e1, 0);
+    for (int i = 0; i < 3; i++) {
+        try {
+            (void) reader.next();
+            FAIL() << "no exception " << i;
+        } catch (const limestone_io_exception& e) {
+            EXPECT_EQ(e.error_code(), 0);
+        }
+        reader.set_range(0, e1.size());
+    }
+    EXPECT_EQ(writer.calls(), 2U);
+}
+
+// If the written file is shorter than the end of the range, throws an exception without errno instead of returning
+// end or short_entry (the file ending at an entry boundary, and in the middle of an entry)
+TEST_F(log_entry_reader_test, ranged_written_shorter_than_the_range_throws) {
+    std::string e1 = marker(2, 7);
+    std::string e2 = normal_entry(1, "key", "value", 7, 1);
+    std::string e3 = remove_entry(1, "key", 7, 2);
+    const std::uint64_t o2 = e1.size();
+    const std::uint64_t o3 = o2 + e2.size();
+    for (const std::string& contents : {e1 + e2, e1 + e2 + e3.substr(0, 5)}) {
+        auto p = write_file(contents);
+        scripted_writer writer(p, {});
+        log_entry_reader reader(p, 0, writer.function());
+        reader.set_range(0, o3 + e3.size());
+        expect_entry(reader, e1, 0);
+        expect_entry(reader, e2, o2);
+        for (int i = 0; i < 2; i++) {
+            try {
+                (void) reader.next();
+                FAIL() << "no exception " << i;
+            } catch (const limestone_io_exception& e) {
+                EXPECT_EQ(e.error_code(), 0);
+                EXPECT_NE(std::string(e.what()).find("before the end of the range"), std::string::npos) << e.what();
+            }
+        }
+    }
+}
+
+// If the state becomes written while waiting and the range is within the file, later reads can switch ranges without
+// calling the state function. Setting a range beyond the file after that makes next() throw an exception
+TEST_F(log_entry_reader_test, ranged_written_reads_ranges_within_the_file) {
+    std::string e1 = marker(2, 7);
+    std::string e2 = normal_entry(1, "key", "value", 7, 1);
+    std::string e3 = remove_entry(1, "key", 7, 2);
+    const std::uint64_t o2 = e1.size();
+    const std::uint64_t o3 = o2 + e2.size();
+    const std::uint64_t size = o3 + e3.size();
+    auto p = write_file(e1);
+    scripted_writer writer(p, {{e2 + e3, file_write_state::written}});
+    log_entry_reader reader(p, 0, writer.function());
+    reader.set_range(o2, o3);
+    expect_entry(reader, e2, o2);
+    expect_end(reader, o3);
+    reader.set_range(o3, size);
+    expect_entry(reader, e3, o3);
+    expect_end(reader, size);
+    // when an entry crosses the end of the range, it is short_entry also after written (the range is within the file)
+    reader.set_range(o2, o2 + 5);
+    expect_error(reader, log_entry::read_error::short_entry, entry_type::normal_entry, o2);
+    reader.set_range(o3, size + 100);
+    expect_entry(reader, e3, o3);
+    try {
+        (void) reader.next();
+        FAIL() << "no exception";
+    } catch (const limestone_io_exception& e) {
+        EXPECT_EQ(e.error_code(), 0);
+    }
+    EXPECT_EQ(writer.calls(), 1U);
+}
+
+// If the start of the range exceeds the size of the file when the state becomes written, throws an exception without
+// errno
+TEST_F(log_entry_reader_test, ranged_written_with_range_start_beyond_file_size_throws) {
+    std::string e1 = marker(2, 7);
+    auto p = write_file(e1);
+    scripted_writer writer(p, {});
+    log_entry_reader reader(p, 0, writer.function());
+    reader.set_range(e1.size() + 10, e1.size() + 20);
+    try {
+        (void) reader.next();
+        FAIL() << "no exception";
+    } catch (const limestone_io_exception& e) {
+        EXPECT_EQ(e.error_code(), 0);
+    }
+}
+
+// set_range aborts if the start position exceeds the end position. A buffer size of 0 also aborts
 TEST_F(log_entry_reader_test, invalid_use_of_set_range_aborts) {
     auto p = write_file(marker(2, 7));
-    EXPECT_DEATH(
-        {
-            log_entry_reader reader(p, 0, [] { return file_write_state::written; });
-            reader.set_range(0, 9);
-        },
-        "set_range is not available");
     EXPECT_DEATH(
         {
             log_entry_reader reader(p, 0, 4096);

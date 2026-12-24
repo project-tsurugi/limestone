@@ -264,13 +264,17 @@ public:
      *
      * When created with a state function, while the state is writing, it does not return end or short_entry, but
      * waits for more data, calling the state function every wait_interval.
+     * When a range is set, it returns end without waiting once the end of the range is reached, even while the state
+     * is writing (the state function is not called). It also returns short_entry without waiting when an entry
+     * crosses the end of the range.
      * @return the result
      * @throws limestone_io_exception if reading fails (with errno)
      * @throws limestone_io_exception if the state function returns failed (without errno; later calls throw the same
      *         exception without calling the state function), if the file cannot be opened for a reason other than
      *         not existing or its status cannot be obtained while waiting (with errno), if the file cannot be opened
      *         after the state becomes written (with errno), or if the start position or the end of the range already
-     *         read exceeds the size of the file after the state becomes written (without errno)
+     *         read exceeds the size of the file after the state becomes written (without errno), or if a range is
+     *         set and the file ends before the end of the range after the state becomes written (without errno)
      */
     [[nodiscard]] log_entry_read_result next();
 
@@ -280,10 +284,11 @@ public:
      * The data of the previous range that remains in the buffer is not read. After set_range() is called, the views
      * returned by next() so far must not be used (the buffer they refer to is overwritten by the read of the next
      * next()). The area of the buffer is used as it is. No system call is made.
-     * Available only for a reader that treats the file as not changing while it is read (one created without a state
-     * function). Writes a FATAL log and aborts if called on a reader created with a state function.
      * Does not check that the range is within the size of the file. If it is not, the result is end or short_entry at
      * the position where the data read runs out.
+     * For a reader created with a state function, the behavior differs when the range exceeds the size of the file.
+     * While the state is writing, next() waits for the data to arrive. After the state becomes written, next() throws
+     * limestone_io_exception.
      * @param start_offset the position to start reading at. It must be the beginning of an entry
      * @param end_offset the position to stop reading at. It must be an entry boundary (the beginning of the next entry
      *                   or the end of the file). Nothing after this position is read, and end is returned when it is
@@ -315,7 +320,7 @@ private:
 
     /**
      * @brief Gets the size of the file again. If the file is not open, opens it if it exists. If it does not exist,
-     *        the size is 0.
+     *        the size is 0. If no range is set, also sets the position to stop reading at (end_offset_) to that size.
      * @throws limestone_io_exception if the file cannot be opened for a reason other than not existing, or its status
      *         cannot be obtained (with errno)
      */
@@ -346,7 +351,7 @@ private:
      *        short_entry otherwise.
      *
      * When returning short_entry, moves the read position to the end of the file so that the next call returns end.
-     * Called only while reading a file not being written (one that does not grow while it is read).
+     * For a file being written, called only when a range is set and the end of the range is reached.
      * @param required the lower bound of the number of bytes needed to parse, counted from the beginning of the
      *                 unparsed part. Put in the short_entry result
      */
@@ -374,6 +379,13 @@ private:
      */
     [[nodiscard]] std::uint64_t remaining_size() const noexcept;
 
+    /**
+     * @brief Returns the size from the beginning of the unparsed part to the end of the data that has arrived
+     *        (file_size_ minus the position of the beginning of the unparsed part). Used for a file being written to
+     *        decide whether to wait.
+     */
+    [[nodiscard]] std::uint64_t arrived_size() const noexcept;
+
     real_file_operations real_file_ops_{};
     file_operations* file_ops_{};
     boost::filesystem::path file_{};
@@ -386,6 +398,9 @@ private:
     /// the position to stop reading at: the position set by set_range(), or the size of the file if not set (for a
     /// file being written, updated each time the size is obtained again)
     std::uint64_t end_offset_{};
+    /// the size of the file obtained last. Used only by a reader created with a state function. When a range is set,
+    /// it differs from end_offset_
+    std::uint64_t file_size_{};
     /// whether a range is set by set_range(). If true, the amount read is limited to end_offset_
     bool ranged_{};
     /// the given buffer size. buffer_ is larger than this only while reading an entry larger than this

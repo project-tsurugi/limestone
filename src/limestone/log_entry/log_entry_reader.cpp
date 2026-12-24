@@ -182,8 +182,12 @@ bool log_entry_reader::open_if_exists() {
 }
 
 void log_entry_reader::refresh_file_size() {
+    // when a range is set, the position to stop reading at (end_offset_) stays at the end of the range
     if (fd_ < 0 && ! open_if_exists()) {
-        end_offset_ = 0;
+        file_size_ = 0;
+        if (! ranged_) {
+            end_offset_ = 0;
+        }
         return;
     }
     struct stat st{};
@@ -191,7 +195,10 @@ void log_entry_reader::refresh_file_size() {
         const int err = errno;
         LOG_AND_THROW_IO_EXCEPTION("cannot get the file status: " + file_.string(), err);
     }
-    end_offset_ = static_cast<std::uint64_t>(st.st_size);
+    file_size_ = static_cast<std::uint64_t>(st.st_size);
+    if (! ranged_) {
+        end_offset_ = file_size_;
+    }
 }
 
 void log_entry_reader::update_write_state() {
@@ -212,9 +219,9 @@ void log_entry_reader::update_write_state() {
     refresh_file_size();
     // if the start position or the end of the range already read exceeds the size of the completed file, the start
     // position is wrong or the file has shrunk, and the rest cannot be read
-    if (buffer_offset_ + end_ > end_offset_) {
+    if (buffer_offset_ + end_ > file_size_) {
         LOG_AND_THROW_IO_EXCEPTION_NO_ERRNO("the read position " + std::to_string(buffer_offset_ + end_)
-                                            + " exceeds the file size " + std::to_string(end_offset_) + ": "
+                                            + " exceeds the file size " + std::to_string(file_size_) + ": "
                                             + file_.string());
     }
     // switch to the handling for a file not being written only after all the checks pass. If one of them throws,
@@ -229,7 +236,7 @@ void log_entry_reader::wait_and_read(std::size_t required) {
     if (required > buffer_.size()) {
         while (true) {
             refresh_file_size();
-            if (required <= remaining_size()) {
+            if (required <= arrived_size()) {
                 break;
             }
             update_write_state();
@@ -251,9 +258,6 @@ void log_entry_reader::wait_and_read(std::size_t required) {
 }
 
 void log_entry_reader::set_range(std::uint64_t start_offset, std::uint64_t end_offset) {
-    if (state_) {
-        LOG_LP(FATAL) << "set_range is not available for a reader of a file being written: " << file_;
-    }
     if (start_offset > end_offset) {
         LOG_LP(FATAL) << "start offset " << start_offset << " exceeds end offset " << end_offset << ": " << file_;
     }
@@ -289,19 +293,32 @@ log_entry_read_result log_entry_reader::next() {
         case log_entry_parse_result::status::short_entry:
             break;
         }
+        // when the position to stop reading at is fixed (not being written, or a range is set) and the number of bytes
+        // needed to parse the next entry exceeds the rest up to that position, reading more does not make it parsable.
+        // Return without waiting. There are two cases.
+        // - all the entries up to the position to stop reading at have been read (returns end)
+        // - the next entry crosses the position to stop reading at (returns short_entry)
+        // Even if the length field is corrupted, no large allocation is made.
+        // While being written with no range set, the file still grows, so this check is not made
+        if ((! writing_ || ranged_) && parsed.required() > remaining_size()) {
+            return end_or_short_entry(parsed.required());
+        }
         if (writing_) {
             // being written: wait and read, then parse again. Once written, the handling below for a file not being
             // written applies
             wait_and_read(parsed.required());
             continue;
         }
-        // if the lower bound exceeds the rest of the file, the rest cannot be read. Even if a length field is broken,
-        // no large allocation is made
-        if (parsed.required() > remaining_size()) {
-            return end_or_short_entry(parsed.required());
-        }
         prepare_buffer(parsed.required());
         if (read_into_buffer() == 0) {
+            // the number of bytes needed to parse fits in the rest of the range, so 0 is returned here when the file
+            // ends before the end of the range. For a reader created with a state function, this means that the
+            // written file is shorter than the range
+            if (state_ && ranged_) {
+                LOG_AND_THROW_IO_EXCEPTION_NO_ERRNO("the written file ends at " + std::to_string(buffer_offset_ + end_)
+                                                    + ", before the end of the range " + std::to_string(end_offset_)
+                                                    + ": " + file_.string());
+            }
             return end_or_short_entry(parsed.required());
         }
     }
@@ -373,6 +390,11 @@ std::size_t log_entry_reader::read_into_buffer() {
 std::uint64_t log_entry_reader::remaining_size() const noexcept {
     const std::uint64_t position = buffer_offset_ + begin_;
     return end_offset_ > position ? end_offset_ - position : 0;
+}
+
+std::uint64_t log_entry_reader::arrived_size() const noexcept {
+    const std::uint64_t position = buffer_offset_ + begin_;
+    return file_size_ > position ? file_size_ - position : 0;
 }
 
 }  // namespace limestone::internal

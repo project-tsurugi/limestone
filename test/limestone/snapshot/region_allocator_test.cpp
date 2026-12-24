@@ -14,12 +14,14 @@
  * limitations under the License.
  */
 #include <cstddef>
+#include <algorithm>
 #include <cstdint>
 #include <fstream>
 #include <optional>
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <boost/filesystem.hpp>
@@ -33,6 +35,7 @@
 #include "locator/locator.h"
 #include "locator/locator_format.h"
 #include "locator/locator_writer.h"
+#include "log_entry/file_write_state.h"
 #include "log_entry/log_entry_reader.h"
 #include "region_allocator.h"
 
@@ -40,6 +43,7 @@ namespace limestone::testing {
 
 using limestone::api::limestone_exception;
 using limestone::api::limestone_io_exception;
+using limestone::internal::file_write_state;
 using limestone::internal::locator;
 using limestone::internal::locator_writer;
 using limestone::internal::log_entry_reader;
@@ -68,6 +72,36 @@ public:
 
 private:
     std::vector<std::size_t> requests_{};
+};
+
+// The state function of a file being written. Each time it is called, appends chunk bytes of the remaining bytes to
+// the file and returns writing. After nothing remains, returns last. As it is called where the reader waits, it
+// reproduces "the rest arrives while waiting" without a writer thread
+class appending_writer {
+public:
+    appending_writer(boost::filesystem::path file, std::string rest, std::size_t chunk, file_write_state last)
+        : file_(std::move(file)), rest_(std::move(rest)), chunk_(chunk), last_(last) {}
+
+    file_write_state operator()() {
+        calls_++;
+        if (rest_.empty()) {
+            return last_;
+        }
+        const std::size_t count = std::min(chunk_, rest_.size());
+        std::ofstream out(file_.string(), std::ios::binary | std::ios::app);
+        out.write(rest_.data(), static_cast<std::streamsize>(count));
+        rest_.erase(0, count);
+        return file_write_state::writing;
+    }
+
+    [[nodiscard]] std::size_t calls() const noexcept { return calls_; }
+
+private:
+    boost::filesystem::path file_;
+    std::string rest_;
+    std::size_t chunk_;
+    file_write_state last_;
+    std::size_t calls_{};
 };
 
 }  // namespace
@@ -513,6 +547,99 @@ TEST_F(region_allocator_test, invalid_use_aborts) {
     region_allocator without_compacted(snapshot, std::nullopt, 1);
     EXPECT_DEATH((void) without_compacted.allocate(snapshot_reader, &compacted_reader),
                  "do not agree: locator absent, reader present");
+}
+
+// Given a reader of a file being written, probe waits for the positions that have not arrived (an entry that fits in
+// 4 KiB and one that does not)
+TEST_F(region_allocator_test, probe_waits_for_a_file_being_written) {
+    std::string e0 = entry("k00");
+    std::string e1 = entry("k01");
+    std::string e2 = normal_entry(1, "k02", std::string(10000, 'v'), 7, 1);
+    std::string e3 = entry("k03");
+    std::string bytes = e0 + e1 + e2 + e3;
+    // what has arrived is e0 and the first part of e1. The rest arrives 3000 bytes at a time on each wait
+    boost::filesystem::path p = write_file("compacted", bytes.substr(0, e0.size() + 5));
+    appending_writer writer(p, bytes.substr(e0.size() + 5), 3000, file_write_state::writing);
+    log_entry_reader reader(p, 0, [&writer]() { return writer(); });
+    EXPECT_EQ(region_allocator::probe(reader, e0.size(), bytes.size()), key_sid("k01"));
+    EXPECT_EQ(writer.calls(), 1U);
+    EXPECT_EQ(region_allocator::probe(reader, e0.size() + e1.size(), bytes.size()), key_sid("k02"));
+    EXPECT_EQ(region_allocator::probe(reader, bytes.size() - e3.size(), bytes.size()), key_sid("k03"));
+    // a position that has arrived is read without waiting
+    const std::size_t calls = writer.calls();
+    EXPECT_EQ(region_allocator::probe(reader, 0, bytes.size()), key_sid("k00"));
+    EXPECT_EQ(writer.calls(), calls);
+}
+
+// Failures of probe on a file being written: limestone_io_exception (without errno) if the state becomes failed while
+// waiting, or the written file is shorter than the size recorded in the locator
+TEST_F(region_allocator_test, probe_fails_on_a_file_being_written) {
+    std::string e0 = entry("k00");
+    const std::uint64_t claimed_size = 3 * entry_size;
+    for (file_write_state last : {file_write_state::failed, file_write_state::written}) {
+        // no data at the position, and the file cut in the middle of the entry
+        for (const std::string& contents : {e0, e0 + e0.substr(0, 5)}) {
+            boost::filesystem::path p = write_file("compacted", contents);
+            appending_writer writer(p, "", 1, last);
+            log_entry_reader reader(p, 0, [&writer]() { return writer(); });
+            try {
+                (void) region_allocator::probe(reader, e0.size(), claimed_size);
+                FAIL() << "no exception";
+            } catch (const limestone_io_exception& e) {
+                EXPECT_EQ(e.error_code(), 0);
+            }
+        }
+    }
+}
+
+// Even while the primary file (the compacted WAL file) is being written, allocate() waits for the positions that
+// have not arrived and returns the same ranges as for a complete file
+TEST_F(region_allocator_test, allocate_waits_for_the_primary_being_written) {
+    locator snapshot = make_file("snapshot", entries({"k01", "k03", "k05", "k07"}), 1);
+    const std::string bytes = entries({"k00", "k01", "k02", "k03", "k04", "k05", "k06", "k07", "k08", "k09"});
+    locator compacted = make_file("compacted", bytes, 1);
+    // after creating the locator, cut the file back to the first 2 entries. The rest arrives one entry on each wait
+    boost::filesystem::resize_file(path("compacted"), 2 * entry_size);
+    appending_writer writer(path("compacted"), bytes.substr(2 * entry_size), entry_size, file_write_state::writing);
+    region_allocator allocator(snapshot, compacted, 4);
+    EXPECT_EQ(allocator.region_count(), 3U);
+    log_entry_reader snapshot_reader(path("snapshot"));
+    log_entry_reader compacted_reader(path("compacted"), 0, [&writer]() { return writer(); });
+
+    std::optional<region_range> r0 = allocator.allocate(snapshot_reader, &compacted_reader);
+    ASSERT_TRUE(r0.has_value());
+    EXPECT_EQ(r0->compacted_start, 0U);
+    EXPECT_EQ(r0->compacted_end, 4 * entry_size);
+    expect_key(r0->start_key, std::nullopt);
+    expect_key(r0->end_key, key_sid("k04"));
+    EXPECT_EQ(r0->snapshot_start, 0U);
+    EXPECT_EQ(r0->snapshot_end, 2 * entry_size);
+    // waited until the entry of the end key (k04) arrived. The part after it has not arrived yet
+    EXPECT_EQ(boost::filesystem::file_size(path("compacted")), 5 * entry_size);
+
+    std::optional<region_range> r1 = allocator.allocate(snapshot_reader, &compacted_reader);
+    ASSERT_TRUE(r1.has_value());
+    EXPECT_EQ(r1->compacted_start, 4 * entry_size);
+    EXPECT_EQ(r1->compacted_end, 8 * entry_size);
+    expect_key(r1->start_key, key_sid("k04"));
+    expect_key(r1->end_key, key_sid("k08"));
+    EXPECT_EQ(r1->snapshot_start, 1 * entry_size);
+    EXPECT_EQ(r1->snapshot_end, 4 * entry_size);
+
+    // the last region does not read the end key. The start key (k08) has arrived, so it does not wait
+    const std::size_t calls = writer.calls();
+    std::optional<region_range> r2 = allocator.allocate(snapshot_reader, &compacted_reader);
+    ASSERT_TRUE(r2.has_value());
+    EXPECT_EQ(r2->compacted_start, 8 * entry_size);
+    EXPECT_EQ(r2->compacted_end, 10 * entry_size);
+    expect_key(r2->start_key, key_sid("k08"));
+    expect_key(r2->end_key, std::nullopt);
+    EXPECT_EQ(r2->snapshot_start, 3 * entry_size);
+    EXPECT_EQ(r2->snapshot_end, 4 * entry_size);
+    EXPECT_EQ(writer.calls(), calls);
+    EXPECT_EQ(boost::filesystem::file_size(path("compacted")), 9 * entry_size);
+
+    EXPECT_FALSE(allocator.allocate(snapshot_reader, &compacted_reader).has_value());
 }
 
 }  // namespace limestone::testing
