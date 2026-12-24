@@ -631,10 +631,19 @@ void datastore::ready() {
         blob_id_type max_blob_id =
             std::max(create_snapshot_and_get_max_blob_id_with_wal_started_log(), compaction_catalog_->get_max_blob_id());
         blob_id_type next_blob_id = max_blob_id + 1;
+        const bool remote_recovery = impl_->get_remote_recovery() != nullptr;
+        if (remote_recovery) {
+            // the cursors read the compacted WAL file without waiting for its pull to complete. Wait only for the
+            // files that the cursors need to start reading
+            impl_->wait_for_files_required_by_cursors(location_);
+        }
         blob_file_garbage_collector_ = std::make_unique<blob_file_garbage_collector>(impl_->blob_file_resolver());
         // The BLOB file GC at startup. When the setting disables it, the scans are not started
         const bool blob_gc_enabled = impl_->get_compaction_settings().blob_gc;
-        if (blob_gc_enabled) {
+        if (remote_recovery) {
+            // the BLOB files are still being transferred. The scans are started when the completion of the
+            // transfer is processed
+        } else if (blob_gc_enabled) {
             blob_file_garbage_collector_->scan_blob_files(next_blob_id);
         } else {
             LOG_LP(INFO) << "the BLOB file GC at startup is disabled";
@@ -648,7 +657,7 @@ void datastore::ready() {
         boost::filesystem::path compacted_file =
             location_ / compacted_file_name.value_or(compaction_catalog::get_compacted_filename());
         boost::filesystem::path snapshot_file = location_ / std::string(snapshot::subdirectory_name_) / std::string(snapshot::file_name_);
-        if (blob_gc_enabled) {
+        if (blob_gc_enabled && ! remote_recovery) {
             blob_file_garbage_collector_->scan_snapshot(snapshot_file, compacted_file);
         }
 
@@ -754,6 +763,11 @@ std::unique_ptr<snapshot> datastore::get_snapshot() const {
     std::unique_ptr<snapshot> result(new snapshot(location_, clear_storage, impl_->get_current_compacted_file_name(),
                                                   impl_->get_locator_settings().region_records));
     result->pimpl->set_use_marker(impl_->create_snapshot_use_marker());
+    // in the remote recovery, if the compacted WAL file is being transferred, the cursors read what has arrived
+    std::optional<limestone::internal::compacted_file_transfer> transfer = impl_->get_compacted_file_transfer();
+    if (transfer.has_value()) {
+        result->pimpl->set_compacted_file_transfer(std::move(*transfer));
+    }
     return result;
 }
 
@@ -762,6 +776,11 @@ std::shared_ptr<snapshot> datastore::shared_snapshot() const {
     std::shared_ptr<snapshot> result(new snapshot(location_, clear_storage, impl_->get_current_compacted_file_name(),
                                                   impl_->get_locator_settings().region_records));
     result->pimpl->set_use_marker(impl_->create_snapshot_use_marker());
+    // in the remote recovery, if the compacted WAL file is being transferred, the cursors read what has arrived
+    std::optional<limestone::internal::compacted_file_transfer> transfer = impl_->get_compacted_file_transfer();
+    if (transfer.has_value()) {
+        result->pimpl->set_compacted_file_transfer(std::move(*transfer));
+    }
     return result;
 }
 

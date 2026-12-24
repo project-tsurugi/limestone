@@ -342,10 +342,45 @@ clang-tidy は警告 0 件 (99 ファイル)。変更した行のカバレッジ
       後の候補 (R8b の後): compaction_catalog_ と、epoch ファイルまわり (epoch_file_path_、mtx_epoch_file_、
       epoch を書く関数) を datastore_impl へ移す。移せば、コンストラクタの本体に残した処理も、datastore_impl の
       関数にまとめられる。epoch の側は、mutex の順序の決まりがあり、単純な置換ではない。
-- [ ] 8-8-3 ready() への組み込み (4.3 節の表の 9〜11) と、cursor への状態の関数の受け渡し (4.4 節)。
+- [x] 8-8-3 ready() への組み込み (4.3 節の表の 9〜11) と、cursor への状態の関数の受け渡し (4.4 節)。
       完了の条件: ready() が、ロケータファイルの pull を待つ。cursor が、書き込み中のファイルを読む。
       WAL ファイルとコンパクション済み WAL ファイルの有無の 4 通りと、スナップショットファイルが主ファイルに
       なる場合に、起動が完了し、読めるデータが欠けない。
+      メモ (2026-12-24): 決めたこと。リモートからのリカバリの ready() は、ログディレクトリからファイルを
+      集めず、pull が成功した WAL ファイルを、remote_recovery のキューから受け取ってソートする
+      (datastore_snapshot.cpp の create_sorted_files_from_transferred_wals())。スナップショットファイルの作成は、
+      通常の起動と同じコードである。その後に、datastore_impl::wait_for_files_required_by_cursors() が、
+      ロケータファイルの pull の成功を待つ。スナップショットファイルが主ファイルになるときは、コンパクション
+      済み WAL ファイルの pull の成功も待つ (主ファイルの判定は、region_allocator::compacted_file_is_primary() に
+      出した)。remote_recovery に、wait_for_locator_files()、wait_for_compacted_files()、cancelled() を足した。
+      BLOB ファイルの GC の走査は、リモートからのリカバリの ready() では始めない (8-9-1 で始める)。
+      状態の関数を渡す条件は、「snapshot を作る時点で、コンパクション済み WAL ファイルの状態が written で
+      ないとき」にした (設計メモ 4.4 節の「主ファイルがコンパクション済み WAL ファイルの場合だけ」を含む。
+      スナップショットファイルが主ファイルのときは、ready() が待つので、written になっている)。datastore が、
+      snapshot_impl に、状態の関数と、転送が完了したときの大きさ (起点の一覧で受け取った値) を設定する
+      (set_compacted_file_transfer())。snapshot_impl は、ロケータファイルをその大きさと照合し、cursor_impl に
+      状態の関数を渡す。cursor_impl には、状態の関数を受け取るコンストラクタと create_cursor() を足した。
+      公開ヘッダは、変えていない。
+      失敗の扱い。転送が中断されたかどうかを、remote_recovery::cancelled() で見分け、中断されていれば、原因
+      (最初の失敗の内容、または停止の要求) を入れた例外を投げる
+      (datastore_impl::remote_transfer_cancellation_message())。中断されていなければ、走査とソートが投げた
+      例外を、そのまま投げる。設計の要約の時点では、届いた WAL ファイルが壊れているときに、通常の起動と
+      同じく「dblogdir is corrupted」に置き換えるとしていたが、やめた。置き換えは、例外の型の区別 (I/O の
+      失敗か、それ以外か) に頼るもので、wal_sorter::scan() の仕様が、その区別を定めていないためである。
+      通常の起動とコンパクションの側 (scan_wals()) には、同じ作りが残っている。対応の要否の検討を、R6〜R9 の
+      実装からの申し送りに記録した。
+      テスト: ready() を通すテスト (datastore_remote_recovery_test) は、RDMA を有効にしたビルドでだけ動く。
+      状態の関数の受け渡しは、snapshot_impl の単体のテスト (partitioned_reading_test.cpp の
+      transferring_compacted_file_test) でも確かめており、こちらは、RDMA を無効にしたビルドでも動く。途中まで
+      届いたファイルを、届いた分から読む場面は、単体のテストで通している。通せていない場面: 届いた WAL
+      ファイルが壊れていて、走査の例外がそのまま出る場面。スナップショットファイルが主ファイルのときに、
+      転送中の情報を設定して読む場面 (ready() が待つので、実際には起きない)。
+      8-9 への申し送り: この項目の時点では、リモートからのリカバリで、BLOB ファイルの GC の走査が始まらない。
+      snapshot と cursor を破棄すると、転送の途中でも、コンパクションのワーカースレッドが起動する (8-9-2 で、
+      起動の条件に転送の完了を加える)。wait_for_transfer_completion() の入口でも、
+      remote_transfer_cancellation_message() の内容を付けて失敗にする。
+      残り: 設計メモ 4.4 節 (状態の関数を渡す条件の書き方) と 4.7 節 (ready() の失敗の扱い) に、上の決定を
+      反映する。
 - [ ] 8-8-4 節目: フルスイート (build/、build-rdma/)。
 
 #### 9. 転送完了待ち API [ ]

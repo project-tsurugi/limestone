@@ -57,6 +57,33 @@ std::unique_ptr<cursor> cursor_impl::create_cursor(
     return std::unique_ptr<cursor>(new cursor(std::move(impl)));
 }
 
+std::unique_ptr<cursor> cursor_impl::create_cursor(
+    const boost::filesystem::path& snapshot_file,
+    const boost::filesystem::path& compacted_file,
+    file_write_state_function compacted_file_state,
+    const std::map<limestone::api::storage_id_type, limestone::api::write_version_type>& clear_storage,
+    std::shared_ptr<snapshot_use_marker> marker) {
+
+    std::unique_ptr<cursor_impl> impl =
+        std::make_unique<cursor_impl>(snapshot_file, compacted_file, std::move(compacted_file_state), clear_storage);
+    impl->set_snapshot_use_marker(std::move(marker));
+    return std::unique_ptr<cursor>(new cursor(std::move(impl)));
+}
+
+std::unique_ptr<cursor> cursor_impl::create_cursor(
+    const boost::filesystem::path& snapshot_file,
+    const std::optional<boost::filesystem::path>& compacted_file,
+    file_write_state_function compacted_file_state,
+    const std::map<limestone::api::storage_id_type, limestone::api::write_version_type>& clear_storage,
+    std::shared_ptr<region_allocator> allocator,
+    std::shared_ptr<snapshot_use_marker> marker) {
+
+    std::unique_ptr<cursor_impl> impl = std::make_unique<cursor_impl>(
+        snapshot_file, compacted_file, std::move(compacted_file_state), clear_storage, std::move(allocator));
+    impl->set_snapshot_use_marker(std::move(marker));
+    return std::unique_ptr<cursor>(new cursor(std::move(impl)));
+}
+
 cursor_impl::cursor_impl(const boost::filesystem::path& snapshot_file, std::map<api::storage_id_type, api::write_version_type> clear_storage)
     : clear_storage_(std::move(clear_storage)) {
     // log_entry_reader throws limestone_io_exception if the file cannot be opened
@@ -87,6 +114,36 @@ cursor_impl::cursor_impl(const boost::filesystem::path& snapshot_file,
     snapshot_.reader.emplace(snapshot_file);
     if (compacted_file.has_value()) {
         compacted_.reader.emplace(*compacted_file);
+    }
+}
+
+cursor_impl::cursor_impl(const boost::filesystem::path& snapshot_file, const boost::filesystem::path& compacted_file,
+                         file_write_state_function compacted_file_state,
+                         std::map<api::storage_id_type, api::write_version_type> clear_storage)
+    : clear_storage_(std::move(clear_storage)) {
+    // log_entry_reader throws limestone_io_exception if the file cannot be opened
+    snapshot_.reader.emplace(snapshot_file);
+    snapshot_.finished = false;
+    // a reader created with a state function does not throw even if the file does not exist; it waits in next()
+    compacted_.reader.emplace(compacted_file, 0, std::move(compacted_file_state));
+    compacted_.finished = false;
+}
+
+cursor_impl::cursor_impl(const boost::filesystem::path& snapshot_file,
+                         const std::optional<boost::filesystem::path>& compacted_file,
+                         file_write_state_function compacted_file_state,
+                         std::map<api::storage_id_type, api::write_version_type> clear_storage,
+                         std::shared_ptr<region_allocator> allocator)
+    : clear_storage_(std::move(clear_storage)), allocator_(std::move(allocator)) {
+    if (! allocator_) {
+        LOG_LP(FATAL) << "no region allocator";
+    }
+    // log_entry_reader throws limestone_io_exception if the file cannot be opened.
+    // keep the streams finished until a region is taken
+    snapshot_.reader.emplace(snapshot_file);
+    if (compacted_file.has_value()) {
+        // a reader created with a state function does not throw even if the file does not exist; it waits in next()
+        compacted_.reader.emplace(*compacted_file, 0, std::move(compacted_file_state));
     }
 }
 

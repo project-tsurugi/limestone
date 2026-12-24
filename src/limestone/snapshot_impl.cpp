@@ -41,6 +41,10 @@ void snapshot_impl::set_use_marker(std::shared_ptr<snapshot_use_marker> marker) 
     use_marker_ = std::move(marker);
 }
 
+void snapshot_impl::set_compacted_file_transfer(compacted_file_transfer transfer) {
+    compacted_file_transfer_ = std::move(transfer);
+}
+
 std::unique_ptr<cursor> snapshot_impl::get_cursor() const {
     namespace la = limestone::api;
     boost::filesystem::path snapshot_file = location_ / std::string(la::snapshot::subdirectory_name_) / std::string(la::snapshot::file_name_);
@@ -50,6 +54,10 @@ std::unique_ptr<cursor> snapshot_impl::get_cursor() const {
     // whose file is missing is detected by the startup consistency check.
     if (compacted_file_name_.has_value()) {
         boost::filesystem::path compacted_file = location_ / compacted_file_name_.value();
+        if (compacted_file_transfer_.has_value()) {
+            return cursor_impl::create_cursor(snapshot_file, compacted_file, compacted_file_transfer_->state,
+                                              clear_storage, use_marker_);
+        }
         return cursor_impl::create_cursor(snapshot_file, compacted_file, clear_storage, use_marker_);
     }
     return cursor_impl::create_cursor(snapshot_file, clear_storage, use_marker_);
@@ -71,7 +79,14 @@ std::vector<std::unique_ptr<limestone::api::cursor>> snapshot_impl::get_partitio
     std::optional<locator> compacted_locator{};
     if (compacted_file_name_.has_value()) {
         compacted_file = location_ / compacted_file_name_.value();
-        compacted_locator = read_locator(*compacted_file);
+        if (compacted_file_transfer_.has_value()) {
+            // the size on disk of a file being transferred is still small. Check the locator file against the size
+            // that the file has when the transfer completes
+            compacted_locator =
+                locator{locator_format::locator_file_path(*compacted_file), compacted_file_transfer_->final_file_size};
+        } else {
+            compacted_locator = read_locator(*compacted_file);
+        }
     }
     std::shared_ptr<region_allocator> allocator =
         std::make_shared<region_allocator>(read_locator(snapshot_file), std::move(compacted_locator), region_records_);
@@ -81,7 +96,13 @@ std::vector<std::unique_ptr<limestone::api::cursor>> snapshot_impl::get_partitio
     std::vector<std::unique_ptr<la::cursor>> cursors{};
     cursors.reserve(n);
     for (std::size_t i = 0; i < n; ++i) {
-        cursors.push_back(cursor_impl::create_cursor(snapshot_file, compacted_file, clear_storage, allocator, use_marker_));
+        if (compacted_file_transfer_.has_value()) {
+            cursors.push_back(cursor_impl::create_cursor(snapshot_file, compacted_file,
+                                                         compacted_file_transfer_->state, clear_storage, allocator,
+                                                         use_marker_));
+        } else {
+            cursors.push_back(cursor_impl::create_cursor(snapshot_file, compacted_file, clear_storage, allocator, use_marker_));
+        }
     }
     return cursors;
 }

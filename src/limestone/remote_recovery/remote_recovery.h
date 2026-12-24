@@ -152,6 +152,27 @@ public:
     [[nodiscard]] bool wait_until_finished();
 
     /**
+     * @brief Waits until the pulls of all the locator files succeed.
+     * @details It must be called after start_pulls(). It returns at once if there is no locator file to transfer.
+     * @return true if all of them have succeeded, false if the transfer is cancelled before that
+     */
+    [[nodiscard]] bool wait_for_locator_files();
+
+    /**
+     * @brief Waits until the pulls of all the compacted WAL files succeed.
+     * @details It must be called after start_pulls(). It returns at once if there is no compacted WAL file to
+     * transfer.
+     * @return true if all of them have succeeded, false if the transfer is cancelled before that
+     */
+    [[nodiscard]] bool wait_for_compacted_files();
+
+    /**
+     * @brief Returns whether the transfer has been cancelled.
+     * @return true if the transfer has been cancelled by a failure, or by stop() before the completion
+     */
+    [[nodiscard]] bool cancelled() const;
+
+    /**
      * @brief Returns the first failure.
      * @details Only the first failure is recorded. A cancellation by stop() before the completion is not a failure.
      * @return the first failure. std::nullopt if no operation has failed
@@ -206,10 +227,14 @@ private:
 
     mutable std::mutex mutex_{};
     std::condition_variable thread_finished_{};
+    /// Notified when the pull of a locator file or a compacted WAL file succeeds, and when the transfer is cancelled
+    std::condition_variable pull_progressed_{};
     /// The files waiting to be pulled, other than the BLOB files
     std::deque<pull_item> pull_queue_{};
     /// The number of the WAL files and the carry file whose pulls have not succeeded yet
     std::size_t remaining_wal_files_{};
+    /// The number of the locator files whose pulls have not succeeded yet
+    std::size_t remaining_locator_files_{};
     /// The number of the compacted WAL files whose pulls have not succeeded yet
     std::size_t remaining_compacted_files_{};
     /// The number of the background threads that are running

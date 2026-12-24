@@ -27,6 +27,7 @@
 
 #include "cursor_impl_base.h"
 #include "log_entry/log_entry.h"
+#include "log_entry/file_write_state.h"
 #include "log_entry/log_entry_reader.h"
 #include "log_entry/log_entry_view.h"
 #include "region_allocator.h"
@@ -38,9 +39,42 @@ using limestone::api::storage_id_type;
 using limestone::api::write_version_type;    
 class cursor_impl : public cursor_impl_base {
 public:
+    /**
+     * @brief Creates a cursor that reads the whole of the snapshot file.
+     *
+     * The file is opened here.
+     * @param snapshot_file the snapshot file
+     * @param clear_storage the write version per storage below which entries are skipped
+     * @throws limestone_io_exception if the file cannot be opened
+     */
     cursor_impl(const boost::filesystem::path& snapshot_file, std::map<storage_id_type, write_version_type> clear_storage);
 
+    /**
+     * @brief Creates a cursor that reads the whole of the snapshot file and the compacted WAL file.
+     *
+     * The files are opened here.
+     * @param snapshot_file the snapshot file
+     * @param compacted_file the compacted WAL file
+     * @param clear_storage the write version per storage below which entries are skipped
+     * @throws limestone_io_exception if a file cannot be opened
+     */
     cursor_impl(const boost::filesystem::path& snapshot_file, const boost::filesystem::path& compacted_file,
+                std::map<storage_id_type, write_version_type> clear_storage);
+
+    /**
+     * @brief Creates a cursor that reads the whole of the snapshot file and the compacted WAL file being transferred.
+     *
+     * The files are opened here. The compacted WAL file may not exist yet. next() waits for the positions that have
+     * not arrived yet, and reads them once they arrive.
+     * @param snapshot_file the snapshot file
+     * @param compacted_file the compacted WAL file
+     * @param compacted_file_state the function that returns the state of the compacted WAL file. Writes a FATAL log
+     *                             and aborts if it is empty
+     * @param clear_storage the write version per storage below which entries are skipped
+     * @throws limestone_io_exception if a file cannot be opened (except that the compacted WAL file does not exist)
+     */
+    cursor_impl(const boost::filesystem::path& snapshot_file, const boost::filesystem::path& compacted_file,
+                file_write_state_function compacted_file_state,
                 std::map<storage_id_type, write_version_type> clear_storage);
 
     /**
@@ -60,7 +94,29 @@ public:
                 std::map<storage_id_type, write_version_type> clear_storage, std::shared_ptr<region_allocator> allocator);
 
     /**
+     * @brief Creates a cursor that reads the regions handed out by the region allocator. The compacted WAL file is
+     *        read as a file being transferred.
+     *
+     * The files are opened here. The compacted WAL file may not exist yet. next() waits for the positions that have
+     * not arrived yet, and reads them once they arrive. The regions are taken in next(): each time nothing is left
+     * to read, the cursor asks the allocator for the next region, until none is left. The allocator is shared with
+     * the other cursors, so that all the cursors together read each region once.
+     * @param snapshot_file the snapshot file
+     * @param compacted_file the compacted WAL file, or nullopt if there is none (it must agree with the locators of
+     *                       the allocator)
+     * @param compacted_file_state the function that returns the state of the compacted WAL file. Writes a FATAL log
+     *                             and aborts if it is empty
+     * @param clear_storage the write version per storage below which entries are skipped
+     * @param allocator the region allocator. Writes a FATAL log and aborts if it is empty
+     * @throws limestone_io_exception if a file cannot be opened (except that the compacted WAL file does not exist)
+     */
+    cursor_impl(const boost::filesystem::path& snapshot_file, const std::optional<boost::filesystem::path>& compacted_file,
+                file_write_state_function compacted_file_state,
+                std::map<storage_id_type, write_version_type> clear_storage, std::shared_ptr<region_allocator> allocator);
+
+    /**
      * @brief Creates a cursor that reads the snapshot file, and wraps it in api::cursor.
+     *        The arguments are the same as those of the constructor with the same arguments.
      * @param marker the marker shared with the snapshot. It is kept until the cursor is destroyed. May be empty
      */
     static std::unique_ptr<cursor> create_cursor(const boost::filesystem::path& snapshot_file,
@@ -68,11 +124,22 @@ public:
                                                   std::shared_ptr<snapshot_use_marker> marker);
     /**
      * @brief Creates a cursor that reads the snapshot file and the compacted file, and wraps it in api::cursor.
+     *        The arguments are the same as those of the constructor with the same arguments.
      * @param marker the marker shared with the snapshot. It is kept until the cursor is destroyed. May be empty
      */
     static std::unique_ptr<cursor> create_cursor(const boost::filesystem::path& snapshot_file, const boost::filesystem::path& compacted_file,
                                                   const std::map<limestone::api::storage_id_type, limestone::api::write_version_type>& clear_storage,
                                                   std::shared_ptr<snapshot_use_marker> marker);
+    /**
+     * @brief Creates a cursor that reads the whole of the snapshot file and the compacted WAL file being transferred,
+     *        and wraps it in api::cursor.
+     *        The arguments are the same as those of the constructor with the same arguments.
+     * @param marker the marker shared with the snapshot. It is kept until the cursor is destroyed. May be empty
+     */
+    static std::unique_ptr<cursor> create_cursor(const boost::filesystem::path& snapshot_file, const boost::filesystem::path& compacted_file,
+                                                 file_write_state_function compacted_file_state,
+                                                 const std::map<limestone::api::storage_id_type, limestone::api::write_version_type>& clear_storage,
+                                                 std::shared_ptr<snapshot_use_marker> marker);
     /**
      * @brief Creates a cursor that reads the regions handed out by the region allocator, and wraps it in api::cursor.
      *        The arguments are the same as those of the constructor with the same arguments.
@@ -80,6 +147,18 @@ public:
      */
     static std::unique_ptr<cursor> create_cursor(const boost::filesystem::path& snapshot_file,
                                                  const std::optional<boost::filesystem::path>& compacted_file,
+                                                 const std::map<limestone::api::storage_id_type, limestone::api::write_version_type>& clear_storage,
+                                                 std::shared_ptr<region_allocator> allocator,
+                                                 std::shared_ptr<snapshot_use_marker> marker);
+    /**
+     * @brief Creates a cursor that reads the regions handed out by the region allocator, and wraps it in api::cursor.
+     *        The compacted WAL file is read as a file being transferred. The arguments are the same as those of the
+     *        constructor with the same arguments.
+     * @param marker the marker shared with the snapshot. It is kept until the cursor is destroyed. May be empty
+     */
+    static std::unique_ptr<cursor> create_cursor(const boost::filesystem::path& snapshot_file,
+                                                 const std::optional<boost::filesystem::path>& compacted_file,
+                                                 file_write_state_function compacted_file_state,
                                                  const std::map<limestone::api::storage_id_type, limestone::api::write_version_type>& clear_storage,
                                                  std::shared_ptr<region_allocator> allocator,
                                                  std::shared_ptr<snapshot_use_marker> marker);

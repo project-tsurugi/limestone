@@ -54,6 +54,9 @@
 #include <log_channel_impl.h>
 #include <internal.h>
 #include <manifest.h>
+#include <locator/locator.h>
+#include <locator/locator_format.h>
+#include <region_allocator.h>
 #include <remote_recovery/remote_recovery_marker.h>
 #include <remote_recovery/transfer_target.h>
 
@@ -1322,8 +1325,80 @@ void datastore_impl::start_remote_transfers(
 
     // the background threads are started after all the checks that may fail. The listing of the blob directory
     // is started before the pulls, because the pull threads read the list file of the BLOB files
+    if (! targets.compacted_files.empty()) {
+        remote_compacted_file_size_ = targets.compacted_files.front().size;
+    }
     remote_recovery_->start_blob_listing();
     remote_recovery_->start_pulls(targets, space_check.blob_capacity);
+}
+
+void datastore_impl::wait_for_files_required_by_cursors(boost::filesystem::path const& location) {
+    if (! remote_recovery_->wait_for_locator_files()) {
+        LOG_AND_THROW_EXCEPTION(remote_transfer_cancellation_message());
+    }
+    const std::optional<std::string> compacted_file_name = get_current_compacted_file_name();
+    if (! compacted_file_name.has_value() || ! remote_compacted_file_size_.has_value()) {
+        return;
+    }
+
+    // read the locator files of the snapshot file and the compacted WAL file, to determine which is the primary
+    // file
+    const boost::filesystem::path snapshot_file =
+        location / std::string(limestone::api::snapshot::subdirectory_name_)
+        / std::string(limestone::api::snapshot::file_name_);
+    boost::system::error_code error;
+    const boost::uintmax_t snapshot_size = boost::filesystem::file_size(snapshot_file, error);
+    if (error) {
+        LOG_AND_THROW_IO_EXCEPTION("cannot get the size of the file: " + snapshot_file.string(), error);
+    }
+    const limestone::internal::locator snapshot_locator{
+        limestone::internal::locator_format::locator_file_path(snapshot_file),
+        static_cast<std::uint64_t>(snapshot_size)};
+    const limestone::internal::locator compacted_locator{
+        limestone::internal::locator_format::locator_file_path(location / *compacted_file_name),
+        *remote_compacted_file_size_};
+    if (limestone::internal::region_allocator::compacted_file_is_primary(snapshot_locator, compacted_locator)) {
+        // the cursors can read the compacted WAL file in order as it arrives, so do not wait for its pull to
+        // complete
+        return;
+    }
+    // if the snapshot file is the primary file, the cursors find the boundaries of the regions by a binary search
+    // on the compacted WAL file. This binary search assumes that the whole file is accessible, so wait for the
+    // pull to complete
+    if (! remote_recovery_->wait_for_compacted_files()) {
+        LOG_AND_THROW_EXCEPTION(remote_transfer_cancellation_message());
+    }
+}
+
+std::string datastore_impl::remote_transfer_cancellation_message() const {
+    const std::optional<limestone::internal::transfer_failure> failure = remote_recovery_->failure();
+    if (! failure.has_value()) {
+        // the transfer is cancelled only by a failure or by a stop request. With no failure recorded, it was
+        // cancelled by a stop request
+        return "the transfer of the remote recovery was cancelled by a stop request";
+    }
+    std::string message = "the transfer of the remote recovery failed: operation: " + failure->operation;
+    if (! failure->target.empty()) {
+        message += ", target: " + failure->target.string();
+    }
+    message += ", cause: " + failure->cause;
+    return message;
+}
+
+std::optional<limestone::internal::compacted_file_transfer> datastore_impl::get_compacted_file_transfer() const {
+    if (! remote_recovery_ || ! remote_compacted_file_size_.has_value()) {
+        return std::nullopt;
+    }
+    // both remote_recovery and the function passed to the cursors hold the state. It is shared by shared_ptr, and
+    // released when both are gone
+    std::shared_ptr<std::atomic<limestone::internal::file_write_state>> state =
+        remote_recovery_->compacted_file_state();
+    if (state->load() == limestone::internal::file_write_state::written) {
+        // a file that has been written can be read as a normal file
+        return std::nullopt;
+    }
+    return limestone::internal::compacted_file_transfer{[state]() { return state->load(); },
+                                                        *remote_compacted_file_size_};
 }
 
 void datastore_impl::stop_remote_recovery() {

@@ -468,6 +468,153 @@ TEST_F(remote_recovery_test, state_stays_writing_until_all_the_compacted_files_a
     EXPECT_EQ(recovery.compacted_file_state()->load(), file_write_state::written);
 }
 
+// wait_for_locator_files() waits until the pulls of the locator files succeed. It does not wait for the pull of
+// the compacted WAL file.
+TEST_F(remote_recovery_test, wait_for_locator_files_waits_until_the_locator_files_are_pulled) {
+    write_all_source_files();
+    control_.hold_pull(locator);
+    control_.hold_pull(compacted);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
+    recovery.connect();
+    recovery.start_blob_listing();
+    recovery.start_pulls(all_targets(), large_capacity);
+
+    std::future<bool> waited =
+        std::async(std::launch::async, [&recovery] { return recovery.wait_for_locator_files(); });
+    ASSERT_TRUE(control_.wait_for_pull_start(locator, wait_limit));
+    EXPECT_EQ(waited.wait_for(wait_check_time), std::future_status::timeout);
+
+    control_.release_pull(locator);
+    ASSERT_EQ(waited.wait_for(wait_limit), std::future_status::ready);
+    EXPECT_TRUE(waited.get());
+    EXPECT_EQ(recovery.compacted_file_state()->load(), file_write_state::writing);
+
+    control_.release_pull(compacted);
+    EXPECT_TRUE(recovery.wait_until_finished());
+}
+
+// wait_for_compacted_files() waits until the pulls of the compacted WAL files succeed.
+TEST_F(remote_recovery_test, wait_for_compacted_files_waits_until_the_compacted_files_are_pulled) {
+    write_all_source_files();
+    control_.hold_pull(compacted);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
+    recovery.connect();
+    recovery.start_blob_listing();
+    recovery.start_pulls(all_targets(), large_capacity);
+
+    std::future<bool> waited =
+        std::async(std::launch::async, [&recovery] { return recovery.wait_for_compacted_files(); });
+    ASSERT_TRUE(control_.wait_for_pull_start(compacted, wait_limit));
+    EXPECT_EQ(waited.wait_for(wait_check_time), std::future_status::timeout);
+
+    control_.release_pull(compacted);
+    ASSERT_EQ(waited.wait_for(wait_limit), std::future_status::ready);
+    EXPECT_TRUE(waited.get());
+    EXPECT_TRUE(recovery.wait_until_finished());
+}
+
+// If there is no locator file and no compacted WAL file to transfer, the waiting functions return true at once.
+TEST_F(remote_recovery_test, wait_functions_return_at_once_if_there_is_no_file_to_wait_for) {
+    write_all_source_files();
+    control_.hold_pull(wal_a);
+    transfer_targets targets = all_targets();
+    targets.locator_files.clear();
+    targets.compacted_files.clear();
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
+    recovery.connect();
+    recovery.start_blob_listing();
+    recovery.start_pulls(targets, large_capacity);
+
+    EXPECT_TRUE(recovery.wait_for_locator_files());
+    EXPECT_TRUE(recovery.wait_for_compacted_files());
+
+    control_.release_pull(wal_a);
+    EXPECT_TRUE(recovery.wait_until_finished());
+}
+
+// If the transfer is cancelled before the pulls succeed, the waiting functions return false.
+TEST_F(remote_recovery_test, wait_functions_return_false_if_the_transfer_is_cancelled) {
+    write_all_source_files();
+    control_.set_max_concurrent_pulls(1);
+    control_.fail_pull(locator, "injected pull failure");
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
+    recovery.connect();
+    recovery.start_blob_listing();
+    recovery.start_pulls(all_targets(), large_capacity);
+
+    EXPECT_FALSE(recovery.wait_for_locator_files());
+    EXPECT_FALSE(recovery.wait_for_compacted_files());
+    expect_failure(recovery, "pull", locator, "injected pull failure");
+}
+
+// Even if the transfer is cancelled after the pulls of a kind have succeeded, the waiting function of that kind
+// returns true.
+TEST_F(remote_recovery_test, wait_for_locator_files_returns_true_if_the_transfer_is_cancelled_after_their_pulls) {
+    write_all_source_files();
+    control_.set_max_concurrent_pulls(1);
+    control_.fail_pull(compacted, "injected pull failure");
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
+    recovery.connect();
+    recovery.start_blob_listing();
+    recovery.start_pulls(all_targets(), large_capacity);
+
+    EXPECT_FALSE(recovery.wait_until_finished());
+    EXPECT_TRUE(recovery.wait_for_locator_files());
+    EXPECT_FALSE(recovery.wait_for_compacted_files());
+}
+
+// cancelled() returns false during the transfer and after it has succeeded.
+TEST_F(remote_recovery_test, cancelled_returns_false_during_and_after_a_successful_transfer) {
+    write_all_source_files();
+    control_.hold_pull(wal_a);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
+    recovery.connect();
+    EXPECT_FALSE(recovery.cancelled());
+    recovery.start_blob_listing();
+    recovery.start_pulls(all_targets(), large_capacity);
+    ASSERT_TRUE(control_.wait_for_pull_start(wal_a, wait_limit));
+    EXPECT_FALSE(recovery.cancelled());
+
+    control_.release_pull(wal_a);
+    EXPECT_TRUE(recovery.wait_until_finished());
+    EXPECT_FALSE(recovery.cancelled());
+
+    // stop() after the success is not a cancellation
+    recovery.stop();
+    EXPECT_FALSE(recovery.cancelled());
+}
+
+// cancelled() returns true after a failure has cancelled the transfer.
+TEST_F(remote_recovery_test, cancelled_returns_true_after_a_failure) {
+    write_all_source_files();
+    control_.fail_pull(wal_a, "injected pull failure");
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
+    recovery.connect();
+    recovery.start_blob_listing();
+    recovery.start_pulls(all_targets(), large_capacity);
+
+    EXPECT_FALSE(recovery.wait_until_finished());
+    EXPECT_TRUE(recovery.cancelled());
+    EXPECT_TRUE(recovery.failure().has_value());
+}
+
+// cancelled() returns true after stop() before the completion has cancelled the transfer. No failure is
+// recorded.
+TEST_F(remote_recovery_test, cancelled_returns_true_after_stop_before_the_completion) {
+    write_all_source_files();
+    control_.hold_pull(wal_a);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
+    recovery.connect();
+    recovery.start_blob_listing();
+    recovery.start_pulls(all_targets(), large_capacity);
+    ASSERT_TRUE(control_.wait_for_pull_start(wal_a, wait_limit));
+
+    recovery.stop();
+
+    EXPECT_TRUE(recovery.cancelled());
+    EXPECT_FALSE(recovery.failure().has_value());
+}
+
 // The BLOB files are pulled without waiting for the listing to complete.
 TEST_F(remote_recovery_test, blob_files_are_pulled_before_the_listing_completes) {
     write_all_source_files();

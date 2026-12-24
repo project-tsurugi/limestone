@@ -14,27 +14,36 @@
  * limitations under the License.
  */
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <fstream>
+#include <future>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include <boost/filesystem.hpp>
 
 #include <gtest/gtest.h>
 
 #include <limestone/api/configuration.h>
+#include <limestone/api/cursor.h>
 #include <limestone/api/datastore.h>
 #include <limestone/api/limestone_exception.h>
 #include <limestone/api/log_channel.h>
+#include <limestone/api/snapshot.h>
 
 #include <datastore_impl.h>
 #include <internal.h>
 #include <limestone_exception_helper.h>
+#include <locator/locator_format.h>
+#include <locator/locator_settings.h>
 #include <manifest.h>
 #include <remote_recovery/remote_recovery.h>
 #include <remote_recovery/remote_recovery_marker.h>
@@ -58,6 +67,15 @@ const boost::filesystem::path catalog_file{"compaction_catalog"};
 const boost::filesystem::path epoch_file{"epoch"};
 const boost::filesystem::path wal_file{"pwal_0000"};
 const boost::filesystem::path blob_file{"blob/dir_00/0000000000000001.blob"};
+
+// The limit of waiting for a condition to hold. It returns at once when the condition holds
+constexpr std::chrono::milliseconds wait_limit{5000};
+
+// The time after which something is considered to be waiting: if no result comes within it, it is waiting
+constexpr std::chrono::milliseconds wait_check_time{100};
+
+// The number of the entries written in one session
+constexpr int entries_per_session = 100;
 
 } // namespace
 
@@ -114,6 +132,133 @@ protected:
         }
         std::ofstream blob{(source_dir() / blob_file).string(), std::ios::binary};
         blob << "blob";
+    }
+
+    // Creates the log directory of the source server by a normal startup. If with_compacted_file is true, it writes
+    // entries and performs a compaction (their keys begin with "c"). If with_wal_file is true, it writes entries
+    // after that (their keys begin with "w"). It returns the entries written
+    std::map<std::string, std::string> create_source_with(bool with_compacted_file, bool with_wal_file) {
+        std::map<std::string, std::string> entries{};
+        limestone::api::datastore_test source{configuration_of(source_dir())};
+        limestone::api::log_channel& channel = source.create_channel();
+        source.ready();
+        limestone::api::epoch_id_type epoch = 1;
+        source.switch_epoch(epoch);
+        if (with_compacted_file) {
+            write_entries(channel, "c", epoch, entries);
+            ++epoch;
+            source.switch_epoch(epoch);
+            ++epoch;
+            compact(source, epoch);
+        }
+        if (with_wal_file) {
+            write_entries(channel, "w", epoch, entries);
+            ++epoch;
+            source.switch_epoch(epoch);
+        }
+        source.shutdown();
+        return entries;
+    }
+
+    static void write_entries(limestone::api::log_channel& channel, std::string const& prefix,
+                              limestone::api::epoch_id_type epoch, std::map<std::string, std::string>& entries) {
+        channel.begin_session();
+        for (int i = 0; i < entries_per_session; ++i) {
+            std::string const key = prefix + "_key_" + std::to_string(1000 + i);
+            std::string const value = prefix + "_value_" + std::to_string(i);
+            channel.add_entry(1, key, value, {epoch, static_cast<std::uint64_t>(i)});
+            entries[key] = value;
+        }
+        channel.end_session();
+    }
+
+    // Performs an online compaction. The compaction waits for the epoch to advance inside the rotation of the log
+    // files. The epoch is advanced after the rotation is told to have started waiting (if it is advanced before
+    // that, the compaction does not end)
+    static void compact(limestone::api::datastore_test& source, limestone::api::epoch_id_type epoch) {
+        std::promise<void> rotation_waiting{};
+        std::atomic<bool> notified{false};
+        source.on_rotate_log_files_callback = [&rotation_waiting, &notified] {
+            if (! notified.exchange(true)) {
+                rotation_waiting.set_value();
+            }
+        };
+        std::future<void> compaction =
+            std::async(std::launch::async, [&source] { source.compact_with_online(); });
+        rotation_waiting.get_future().wait();
+        source.switch_epoch(epoch);
+        compaction.get();
+        source.on_rotate_log_files_callback = nullptr;
+        source.wait_for_blob_file_garbace_collector();
+    }
+
+    // Returns the name of the compacted WAL file in the log directory of the source server
+    static boost::filesystem::path compacted_file_in_source() {
+        std::string const locator_extension = ".loc";
+        for (boost::filesystem::directory_entry const& entry : boost::filesystem::directory_iterator{source_dir()}) {
+            std::string const name = entry.path().filename().string();
+            bool const is_locator = name.size() > locator_extension.size()
+                && name.compare(name.size() - locator_extension.size(), locator_extension.size(),
+                                locator_extension) == 0;
+            if (name.find("compacted") != std::string::npos && name.rfind("pwal_", 0) == 0 && ! is_locator) {
+                return entry.path().filename();
+            }
+        }
+        ADD_FAILURE() << "no compacted WAL file in " << source_dir().string();
+        return {};
+    }
+
+    // Waits until ready() of the server being started creates the locator file of the snapshot file
+    static bool wait_for_snapshot_locator_file() {
+        boost::filesystem::path const snapshot_file =
+            log_dir() / std::string(limestone::api::snapshot::subdirectory_name_)
+            / std::string(limestone::api::snapshot::file_name_);
+        boost::filesystem::path const snapshot_locator_file = locator_file_of(snapshot_file);
+        std::chrono::steady_clock::time_point const deadline = std::chrono::steady_clock::now() + wait_limit;
+        while (! boost::filesystem::exists(snapshot_locator_file)) {
+            if (std::chrono::steady_clock::now() > deadline) {
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        return true;
+    }
+
+    static boost::filesystem::path locator_file_of(boost::filesystem::path const& file) {
+        return limestone::internal::locator_format::locator_file_path(file);
+    }
+
+    // Reads the whole snapshot of the datastore being started with one cursor
+    [[nodiscard]] std::map<std::string, std::string> read_all_with_cursor() const {
+        std::unique_ptr<limestone::api::snapshot> const snapshot = datastore_->get_snapshot();
+        std::unique_ptr<limestone::api::cursor> const cursor = snapshot->get_cursor();
+        return read_all(*cursor);
+    }
+
+    // Reads the whole snapshot of the datastore being started with the cursors that share the regions
+    [[nodiscard]] std::map<std::string, std::string> read_all_with_partitioned_cursors(std::size_t count) const {
+        std::unique_ptr<limestone::api::snapshot> const snapshot = datastore_->get_snapshot();
+        std::vector<std::unique_ptr<limestone::api::cursor>> const cursors = snapshot->get_partitioned_cursors(count);
+        std::map<std::string, std::string> entries{};
+        for (std::unique_ptr<limestone::api::cursor> const& cursor : cursors) {
+            for (auto const& [key, value] : read_all(*cursor)) {
+                EXPECT_EQ(entries.count(key), 0U) << key;
+                entries[key] = value;
+            }
+        }
+        return entries;
+    }
+
+    static std::map<std::string, std::string> read_all(limestone::api::cursor& cursor) {
+        std::map<std::string, std::string> entries{};
+        while (cursor.next()) {
+            std::string key{};
+            std::string value{};
+            cursor.key(key);
+            cursor.value(value);
+            entries[key] = value;
+        }
+        return entries;
     }
 
     // Sets the mode that starts with the remote recovery
@@ -323,6 +468,245 @@ TEST_F(datastore_remote_recovery_test, shutdown_stops_the_transfer) {
     EXPECT_FALSE(recovery().wait_until_finished());
     EXPECT_FALSE(boost::filesystem::exists(log_dir() / wal_file));
     EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
+}
+
+// With WAL files only, ready() returns, and all the entries of the source server can be read
+TEST_F(datastore_remote_recovery_test, ready_succeeds_with_wal_files_only) {
+    std::map<std::string, std::string> const expected = create_source_with(false, true);
+    use_remote_recovery_mode();
+    start_datastore();
+
+    datastore_->ready();
+
+    EXPECT_EQ(read_all_with_cursor(), expected);
+    EXPECT_EQ(read_all_with_partitioned_cursors(2), expected);
+    EXPECT_TRUE(recovery().wait_until_finished());
+}
+
+// With no WAL file and no compacted WAL file, ready() returns, and there is no entry to read
+TEST_F(datastore_remote_recovery_test, ready_succeeds_with_no_wal_file_and_no_compacted_file) {
+    std::map<std::string, std::string> const expected = create_source_with(false, false);
+    ASSERT_TRUE(expected.empty());
+    use_remote_recovery_mode();
+    start_datastore();
+
+    datastore_->ready();
+
+    EXPECT_TRUE(read_all_with_cursor().empty());
+    EXPECT_TRUE(read_all_with_partitioned_cursors(2).empty());
+    EXPECT_TRUE(recovery().wait_until_finished());
+}
+
+// With entries only in the compacted WAL file, ready() returns, and all the entries of the source server can be
+// read
+TEST_F(datastore_remote_recovery_test, ready_succeeds_with_a_compacted_file_only) {
+    std::map<std::string, std::string> const expected = create_source_with(true, false);
+    use_remote_recovery_mode();
+    start_datastore();
+
+    datastore_->ready();
+
+    EXPECT_EQ(read_all_with_cursor(), expected);
+    EXPECT_EQ(read_all_with_partitioned_cursors(2), expected);
+    EXPECT_TRUE(recovery().wait_until_finished());
+}
+
+// With entries in both the WAL files and the compacted WAL file, ready() returns, and all the entries of the
+// source server can be read
+TEST_F(datastore_remote_recovery_test, ready_succeeds_with_wal_files_and_a_compacted_file) {
+    std::map<std::string, std::string> const expected = create_source_with(true, true);
+    ASSERT_EQ(expected.size(), static_cast<std::size_t>(2 * entries_per_session));
+    use_remote_recovery_mode();
+    start_datastore();
+
+    datastore_->ready();
+
+    EXPECT_EQ(read_all_with_cursor(), expected);
+    EXPECT_EQ(read_all_with_partitioned_cursors(2), expected);
+    EXPECT_TRUE(recovery().wait_until_finished());
+}
+
+// ready() does not wait for the pull of the compacted WAL file to complete. The cursors that share the regions
+// wait for the compacted WAL file that has not arrived, and read all the entries after it arrives
+TEST_F(datastore_remote_recovery_test, partitioned_cursors_read_the_compacted_file_being_transferred) {
+    std::map<std::string, std::string> const expected = create_source_with(true, true);
+    boost::filesystem::path const compacted_file = compacted_file_in_source();
+    use_remote_recovery_mode();
+    control_.hold_pull(compacted_file);
+    start_datastore();
+
+    datastore_->ready();
+
+    ASSERT_TRUE(control_.wait_for_pull_start(compacted_file, wait_limit));
+    EXPECT_FALSE(boost::filesystem::exists(log_dir() / compacted_file));
+    std::future<std::map<std::string, std::string>> read =
+        std::async(std::launch::async, [this] { return read_all_with_partitioned_cursors(2); });
+    EXPECT_EQ(read.wait_for(wait_check_time), std::future_status::timeout);
+
+    control_.release_pull(compacted_file);
+    ASSERT_EQ(read.wait_for(wait_limit), std::future_status::ready);
+    EXPECT_EQ(read.get(), expected);
+    EXPECT_TRUE(recovery().wait_until_finished());
+}
+
+// The cursor that reads the whole files also waits for the compacted WAL file that has not arrived, and reads
+// all the entries after it arrives
+TEST_F(datastore_remote_recovery_test, cursor_reads_the_compacted_file_being_transferred) {
+    std::map<std::string, std::string> const expected = create_source_with(true, true);
+    boost::filesystem::path const compacted_file = compacted_file_in_source();
+    use_remote_recovery_mode();
+    control_.hold_pull(compacted_file);
+    start_datastore();
+
+    datastore_->ready();
+
+    ASSERT_TRUE(control_.wait_for_pull_start(compacted_file, wait_limit));
+    std::future<std::map<std::string, std::string>> read =
+        std::async(std::launch::async, [this] { return read_all_with_cursor(); });
+    EXPECT_EQ(read.wait_for(wait_check_time), std::future_status::timeout);
+
+    control_.release_pull(compacted_file);
+    ASSERT_EQ(read.wait_for(wait_limit), std::future_status::ready);
+    EXPECT_EQ(read.get(), expected);
+    EXPECT_TRUE(recovery().wait_until_finished());
+}
+
+// A snapshot created after the pull has succeeded reads the compacted WAL file as a normal file
+TEST_F(datastore_remote_recovery_test, snapshot_after_the_transfer_reads_the_compacted_file_as_a_normal_file) {
+    std::map<std::string, std::string> const expected = create_source_with(true, true);
+    use_remote_recovery_mode();
+    start_datastore();
+    datastore_->ready();
+    ASSERT_TRUE(recovery().wait_until_finished());
+
+    EXPECT_FALSE(datastore_->get_impl()->get_compacted_file_transfer().has_value());
+    EXPECT_EQ(read_all_with_partitioned_cursors(2), expected);
+}
+
+// ready() waits for the pull of the locator file of the compacted WAL file to succeed
+TEST_F(datastore_remote_recovery_test, ready_waits_for_the_locator_file) {
+    std::map<std::string, std::string> const expected = create_source_with(true, true);
+    boost::filesystem::path const locator_file = locator_file_of(compacted_file_in_source());
+    use_remote_recovery_mode();
+    control_.hold_pull(locator_file);
+    start_datastore();
+
+    std::future<void> ready = std::async(std::launch::async, [this] { datastore_->ready(); });
+    ASSERT_TRUE(control_.wait_for_pull_start(locator_file, wait_limit));
+    // check that ready() does not return even after the snapshot file has been created
+    ASSERT_TRUE(wait_for_snapshot_locator_file());
+    EXPECT_EQ(ready.wait_for(wait_check_time), std::future_status::timeout);
+
+    control_.release_pull(locator_file);
+    ASSERT_EQ(ready.wait_for(wait_limit), std::future_status::ready);
+    ready.get();
+    EXPECT_EQ(read_all_with_partitioned_cursors(2), expected);
+    EXPECT_TRUE(recovery().wait_until_finished());
+}
+
+// If the snapshot file becomes the primary file, ready() also waits for the pull of the compacted WAL file to
+// succeed. A snapshot after that reads the compacted WAL file as a normal file
+TEST_F(datastore_remote_recovery_test, ready_waits_for_the_compacted_file_if_the_snapshot_file_is_primary) {
+    std::map<std::string, std::string> const expected = create_source_with(true, true);
+    boost::filesystem::path const compacted_file = compacted_file_in_source();
+    use_remote_recovery_mode();
+    control_.hold_pull(compacted_file);
+    start_datastore();
+    // make the locator file of the snapshot file have more records than that of the compacted WAL file
+    datastore_->get_impl()->set_locator_settings_for_test(limestone::internal::locator_settings{64, 1});
+
+    std::future<void> ready = std::async(std::launch::async, [this] { datastore_->ready(); });
+    ASSERT_TRUE(control_.wait_for_pull_start(compacted_file, wait_limit));
+    // check that ready() does not return even after the snapshot file has been created
+    ASSERT_TRUE(wait_for_snapshot_locator_file());
+    EXPECT_EQ(ready.wait_for(wait_check_time), std::future_status::timeout);
+
+    control_.release_pull(compacted_file);
+    ASSERT_EQ(ready.wait_for(wait_limit), std::future_status::ready);
+    ready.get();
+    EXPECT_FALSE(datastore_->get_impl()->get_compacted_file_transfer().has_value());
+    EXPECT_EQ(read_all_with_partitioned_cursors(2), expected);
+    EXPECT_TRUE(recovery().wait_until_finished());
+}
+
+// If the pull of a WAL file fails, ready() fails with an exception that has the first failure
+TEST_F(datastore_remote_recovery_test, ready_fails_with_the_cause_if_the_pull_of_a_wal_file_fails) {
+    create_source();
+    use_remote_recovery_mode();
+    control_.fail_pull(wal_file, "injected pull failure");
+    start_datastore();
+
+    try {
+        datastore_->ready();
+        FAIL() << "ready() did not throw";
+    } catch (limestone_exception const& e) {
+        std::string const message = e.what();
+        EXPECT_NE(message.find("injected pull failure"), std::string::npos) << message;
+        EXPECT_NE(message.find(wal_file.string()), std::string::npos) << message;
+        EXPECT_EQ(message.find("corrupted"), std::string::npos) << message;
+    }
+}
+
+// If a stop request cancels the transfer while ready() is waiting for a WAL file, ready() fails with an exception
+// that says so. It is not treated as a corruption of the log directory
+TEST_F(datastore_remote_recovery_test, ready_fails_as_a_cancellation_if_the_transfer_is_stopped) {
+    create_source();
+    use_remote_recovery_mode();
+    control_.hold_pull(wal_file);
+    start_datastore();
+    std::future<void> ready = std::async(std::launch::async, [this] { datastore_->ready(); });
+    ASSERT_TRUE(control_.wait_for_pull_start(wal_file, wait_limit));
+    ASSERT_EQ(ready.wait_for(wait_check_time), std::future_status::timeout);
+
+    // stop() is called from the thread that called the constructor (this thread)
+    recovery().stop();
+
+    ASSERT_EQ(ready.wait_for(wait_limit), std::future_status::ready);
+    try {
+        ready.get();
+        FAIL() << "ready() did not throw";
+    } catch (limestone_exception const& e) {
+        std::string const message = e.what();
+        EXPECT_NE(message.find("cancelled by a stop request"), std::string::npos) << message;
+        EXPECT_EQ(message.find("corrupted"), std::string::npos) << message;
+    }
+}
+
+// If the pull of the locator file fails, ready() fails with an exception that has the first failure
+TEST_F(datastore_remote_recovery_test, ready_fails_with_the_cause_if_the_pull_of_the_locator_file_fails) {
+    create_source_with(true, false);
+    boost::filesystem::path const locator_file = locator_file_of(compacted_file_in_source());
+    use_remote_recovery_mode();
+    control_.fail_pull(locator_file, "injected pull failure");
+    start_datastore();
+
+    try {
+        datastore_->ready();
+        FAIL() << "ready() did not throw";
+    } catch (limestone_exception const& e) {
+        std::string const message = e.what();
+        EXPECT_NE(message.find("injected pull failure"), std::string::npos) << message;
+        EXPECT_NE(message.find(locator_file.string()), std::string::npos) << message;
+    }
+}
+
+// A cursor waiting for the compacted WAL file that has not arrived throws when the transfer is cancelled
+TEST_F(datastore_remote_recovery_test, cursor_waiting_for_the_compacted_file_throws_if_the_transfer_is_cancelled) {
+    create_source_with(true, true);
+    boost::filesystem::path const compacted_file = compacted_file_in_source();
+    use_remote_recovery_mode();
+    control_.hold_pull(compacted_file);
+    start_datastore();
+    datastore_->ready();
+    ASSERT_TRUE(control_.wait_for_pull_start(compacted_file, wait_limit));
+    std::future<std::map<std::string, std::string>> read =
+        std::async(std::launch::async, [this] { return read_all_with_partitioned_cursors(2); });
+    ASSERT_EQ(read.wait_for(wait_check_time), std::future_status::timeout);
+
+    datastore_->shutdown();
+
+    ASSERT_EQ(read.wait_for(wait_limit), std::future_status::ready);
+    EXPECT_THROW(read.get(), limestone_exception);
 }
 
 #endif // LIMESTONE_ENABLE_RDMA

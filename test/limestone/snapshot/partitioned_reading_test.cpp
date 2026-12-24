@@ -14,9 +14,12 @@
  * limitations under the License.
  */
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -35,6 +38,8 @@
 #include <limestone/api/snapshot.h>
 
 #include "limestone/log/log_entry_bytes.h"
+#include "limestone_exception_helper.h"
+#include "log_entry/file_write_state.h"
 #include "locator/locator_format.h"
 #include "locator/locator_writer.h"
 #include "snapshot_impl.h"
@@ -43,6 +48,8 @@ namespace limestone::testing {
 
 using limestone::api::limestone_exception;
 using limestone::api::limestone_io_exception;
+using limestone::internal::compacted_file_transfer;
+using limestone::internal::file_write_state;
 using limestone::internal::locator_writer;
 using limestone::internal::snapshot_impl;
 namespace lf = limestone::internal::locator_format;
@@ -568,6 +575,188 @@ TEST_F(partitioned_reading_test, probe_failure_in_next_aborts) {
     snapshot_impl impl(location, {}, compacted_name_if(true), 1);
     std::vector<std::unique_ptr<api::cursor>> cursors = impl.get_partitioned_cursors(2);
     EXPECT_DEATH((void) cursors[0]->next(), "is not a data entry");
+}
+
+/**
+ * The tests of the cursors that read the compacted WAL file being transferred. A state value held by the test and
+ * the size at the completion of the transfer are set to snapshot_impl, and the cursors read the compacted WAL file
+ * from the state where it is written halfway.
+ */
+class transferring_compacted_file_test : public partitioned_reading_test {
+protected:
+    // The limit of waiting for a condition to hold. It returns at once when the condition holds
+    static constexpr std::chrono::milliseconds wait_limit{5000};
+
+    // The time after which something is considered to be waiting: if no result comes within it, it is waiting
+    static constexpr std::chrono::milliseconds wait_check_time{100};
+
+    void SetUp() override {
+        partitioned_reading_test::SetUp();
+        // receive a failure of cursor::next() as an exception instead of the termination of the process
+        limestone::testing::enable_exception_throwing = true;
+    }
+
+    void TearDown() override {
+        limestone::testing::enable_exception_throwing = false;
+        partitioned_reading_test::TearDown();
+    }
+
+    // Places the snapshot file (10 entries) and the compacted WAL file (40 entries). The locator file of the
+    // compacted WAL file has more records, so the compacted WAL file becomes the primary file. It keeps the contents
+    // of the compacted WAL file, and returns the output of get_cursor() (the reference)
+    rows place_complete_files() {
+        std::vector<source_entry> snapshot{};
+        std::vector<source_entry> compacted{};
+        for (int i = 0; i < 40; ++i) {
+            compacted.push_back(normal(1, key_of(i), "c", 1));
+            if (i % 4 == 0) {
+                snapshot.push_back(normal(1, key_of(i) + "x", "s", 1));
+            }
+        }
+        compacted_bytes_ = file_bytes(compacted);
+        place_files(file_bytes(snapshot), compacted_bytes_, 1);
+        rows expected = read_reference(true, {});
+        EXPECT_EQ(expected.size(), 50U);
+        return expected;
+    }
+
+    // Puts the compacted WAL file into the state where only the first size bytes have arrived
+    void truncate_compacted_file(std::size_t size) const {
+        write_file(compacted_path(), compacted_bytes_.substr(0, size));
+    }
+
+    // Appends the part of the compacted WAL file from the byte at from to the end
+    void append_rest_of_compacted_file(std::size_t from) const {
+        std::ofstream out(compacted_path().string(), std::ios::binary | std::ios::app);
+        out.write(compacted_bytes_.data() + from, static_cast<std::streamsize>(compacted_bytes_.size() - from));
+        out.close();
+        if (! out) {
+            ADD_FAILURE() << "cannot append to " << compacted_path();
+        }
+    }
+
+    // The function that reads the state value, and the size at the completion of the transfer
+    [[nodiscard]] compacted_file_transfer transfer_with(std::uint64_t final_file_size) const {
+        std::shared_ptr<std::atomic<file_write_state>> state = state_;
+        return compacted_file_transfer{[state] { return state->load(); }, final_file_size};
+    }
+
+    // Reads with the cursors, and returns all of their outputs together sorted by key_sid
+    static rows read_all_sorted(std::vector<std::unique_ptr<api::cursor>>& cursors) {
+        rows all{};
+        for (std::unique_ptr<api::cursor>& cursor : cursors) {
+            rows r = read_all(*cursor);
+            EXPECT_TRUE(ascending(r));
+            all.insert(all.end(), r.begin(), r.end());
+        }
+        std::sort(all.begin(), all.end(), [](const row& a, const row& b) {
+            return key_sid(std::get<0>(a), std::get<1>(a)) < key_sid(std::get<0>(b), std::get<1>(b));
+        });
+        return all;
+    }
+
+    std::string compacted_bytes_{};
+    std::shared_ptr<std::atomic<file_write_state>> state_{
+        std::make_shared<std::atomic<file_write_state>>(file_write_state::writing)};
+};
+
+// The cursors that share the regions read what has arrived of the compacted WAL file, and wait at the position
+// that has not arrived. When the rest arrives, they read all the entries. The locator file is checked against
+// the size at the completion of the transfer, not against the size on disk
+TEST_F(transferring_compacted_file_test, partitioned_cursors_wait_for_the_rest_of_the_file) {
+    const rows expected = place_complete_files();
+    const std::size_t arrived = compacted_bytes_.size() / 2;
+    truncate_compacted_file(arrived);
+
+    snapshot_impl snapshot(location, {}, compacted_name_if(true), 1);
+    snapshot.set_compacted_file_transfer(transfer_with(compacted_bytes_.size()));
+    std::vector<std::unique_ptr<api::cursor>> cursors = snapshot.get_partitioned_cursors(3);
+    std::future<rows> read = std::async(std::launch::async, [&cursors] { return read_all_sorted(cursors); });
+    EXPECT_EQ(read.wait_for(wait_check_time), std::future_status::timeout);
+
+    append_rest_of_compacted_file(arrived);
+    state_->store(file_write_state::written);
+    ASSERT_EQ(read.wait_for(wait_limit), std::future_status::ready);
+    EXPECT_EQ(read.get(), expected);
+}
+
+// If the data needed has arrived, the cursors finish reading even while the state stays writing
+TEST_F(transferring_compacted_file_test, partitioned_cursors_finish_without_waiting_for_the_written_state) {
+    const rows expected = place_complete_files();
+
+    snapshot_impl snapshot(location, {}, compacted_name_if(true), 1);
+    snapshot.set_compacted_file_transfer(transfer_with(compacted_bytes_.size()));
+    std::vector<std::unique_ptr<api::cursor>> cursors = snapshot.get_partitioned_cursors(3);
+    std::future<rows> read = std::async(std::launch::async, [&cursors] { return read_all_sorted(cursors); });
+
+    ASSERT_EQ(read.wait_for(wait_limit), std::future_status::ready);
+    EXPECT_EQ(read.get(), expected);
+    EXPECT_EQ(state_->load(), file_write_state::writing);
+}
+
+// The cursor that reads the whole files can be created even if the compacted WAL file does not exist yet. It
+// waits for the file to arrive, and reads all the entries
+TEST_F(transferring_compacted_file_test, cursor_waits_for_the_file_that_has_not_arrived) {
+    const rows expected = place_complete_files();
+    boost::filesystem::remove(compacted_path());
+
+    snapshot_impl snapshot(location, {}, compacted_name_if(true), 1);
+    snapshot.set_compacted_file_transfer(transfer_with(compacted_bytes_.size()));
+    std::unique_ptr<api::cursor> cursor = snapshot.get_cursor();
+    std::future<rows> read = std::async(std::launch::async, [&cursor] { return read_all(*cursor); });
+    EXPECT_EQ(read.wait_for(wait_check_time), std::future_status::timeout);
+
+    append_rest_of_compacted_file(0);
+    state_->store(file_write_state::written);
+    ASSERT_EQ(read.wait_for(wait_limit), std::future_status::ready);
+    EXPECT_EQ(read.get(), expected);
+}
+
+// If the size at the completion of the transfer differs from the one recorded in the locator file,
+// get_partitioned_cursors() throws limestone_exception
+TEST_F(transferring_compacted_file_test, final_file_size_that_differs_from_the_locator_file_throws) {
+    place_complete_files();
+
+    snapshot_impl snapshot(location, {}, compacted_name_if(true), 1);
+    snapshot.set_compacted_file_transfer(transfer_with(compacted_bytes_.size() + 1));
+    try {
+        (void) snapshot.get_partitioned_cursors(2);
+        FAIL() << "no exception";
+    } catch (const limestone_io_exception& e) {
+        FAIL() << "unexpected I/O exception: " << e.what();
+    } catch (const limestone_exception&) {
+        // as expected
+    }
+}
+
+// A cursor waiting for a position that has not arrived throws when the state becomes failed
+TEST_F(transferring_compacted_file_test, waiting_cursor_throws_if_the_state_becomes_failed) {
+    place_complete_files();
+    truncate_compacted_file(compacted_bytes_.size() / 2);
+
+    snapshot_impl snapshot(location, {}, compacted_name_if(true), 1);
+    snapshot.set_compacted_file_transfer(transfer_with(compacted_bytes_.size()));
+    std::vector<std::unique_ptr<api::cursor>> cursors = snapshot.get_partitioned_cursors(3);
+    std::future<rows> read = std::async(std::launch::async, [&cursors] { return read_all_sorted(cursors); });
+    ASSERT_EQ(read.wait_for(wait_check_time), std::future_status::timeout);
+
+    state_->store(file_write_state::failed);
+    ASSERT_EQ(read.wait_for(wait_limit), std::future_status::ready);
+    EXPECT_THROW((void) read.get(), limestone_exception);
+}
+
+// If the state becomes written but the file is shorter than the size at the completion of the transfer, the
+// cursor throws
+TEST_F(transferring_compacted_file_test, cursor_throws_if_the_written_file_is_shorter_than_the_final_size) {
+    place_complete_files();
+    truncate_compacted_file(compacted_bytes_.size() / 2);
+
+    snapshot_impl snapshot(location, {}, compacted_name_if(true), 1);
+    snapshot.set_compacted_file_transfer(transfer_with(compacted_bytes_.size()));
+    std::vector<std::unique_ptr<api::cursor>> cursors = snapshot.get_partitioned_cursors(3);
+    state_->store(file_write_state::written);
+
+    EXPECT_THROW((void) read_all_sorted(cursors), limestone_exception);
 }
 
 }  // namespace limestone::testing

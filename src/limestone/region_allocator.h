@@ -105,6 +105,18 @@ public:
                                                        log_entry_reader* compacted_reader);
 
     /**
+     * @brief Returns whether the compacted WAL file is the primary file.
+     *
+     * The primary file is the file whose locator file has more records; the compacted WAL file on a tie. The regions
+     * are delimited by the records of the locator file of the primary file.
+     * @param snapshot_locator the locator of the snapshot file
+     * @param compacted_locator the locator of the compacted WAL file
+     * @return true if the compacted WAL file is the primary file, false if the snapshot file is
+     */
+    [[nodiscard]] static bool compacted_file_is_primary(const locator& snapshot_locator,
+                                                        const locator& compacted_locator) noexcept;
+
+    /**
      * @brief Returns the number of regions.
      */
     [[nodiscard]] std::size_t region_count() const noexcept;

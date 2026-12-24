@@ -94,6 +94,42 @@ wal_scan_result scan_wals(dblog_scan& logscan, wal_sorter& sorter, const compact
     }
 }
 
+/**
+ * @brief Creates the sorted files from the WAL files whose pulls have succeeded, in the remote recovery.
+ *
+ * Takes the WAL files out of the queue and scans them, sorts the entries, and writes them out to sorted files. The
+ * snippets beyond the boundary (the durable epoch) are not included in the sort, and are invalidated in the WAL
+ * files. The final merge is not performed.
+ * It does not return until the pulls of all the WAL files to transfer have succeeded and the arrived files have
+ * been read.
+ * @param logscan the dblog_scan with the log directory configured (the one passed to sorter)
+ * @param sorter the wal_sorter that performs the sort
+ * @param impl the datastore_impl that holds the transfer. The remote recovery must have been begun
+ * @return the result of the scan (the greatest epoch the scan saw, the boundary, the greatest ID of the BLOBs, and
+ *         the range deletions)
+ * @throws limestone_exception if the transfer is cancelled (by a failure or by a stop request), or reading the
+ *         epoch file fails. If the transfer is not cancelled, the exception that the scan and the sort threw is
+ *         thrown as it is
+ */
+wal_scan_result create_sorted_files_from_transferred_wals(dblog_scan& logscan, wal_sorter& sorter,
+                                                          limestone::api::datastore_impl& impl) {
+    input_file_queue& queue = impl.get_remote_recovery()->wal_file_queue();
+    // the boundary is the durable epoch. The epoch files have already arrived as control files
+    const epoch_id_type boundary_epoch = logscan.last_durable_epoch_in_dir();
+    try {
+        return sorter.scan(queue, boundary_epoch, beyond_boundary_handling::invalidate, {});
+    } catch (...) {
+        // when the scan fails, the queue is not necessarily aborted. The receiver of the failure aborts it
+        queue.abort();
+        if (impl.get_remote_recovery()->cancelled()) {
+            // the scan stopped because the cancellation of the transfer aborted the queue. Tell why the transfer
+            // was cancelled
+            LOG_AND_THROW_EXCEPTION(impl.remote_transfer_cancellation_message());
+        }
+        throw;
+    }
+}
+
 }  // namespace
 
 namespace limestone::internal {
@@ -283,12 +319,20 @@ snapshot::~snapshot() = default;
 
 blob_id_type datastore::create_snapshot_and_get_max_blob_id() {
     const auto& from_dir = location_;
-    std::set<std::string> file_names = assemble_snapshot_input_filenames(compaction_catalog_, from_dir);
+    const bool remote_recovery = impl_->get_remote_recovery() != nullptr;
+    // in the remote recovery, the log directory has files being transferred. The files are not collected from the
+    // directory; the files whose pulls have succeeded are taken out of the queue
+    std::set<std::string> file_names{};
+    if (! remote_recovery) {
+        file_names = assemble_snapshot_input_filenames(compaction_catalog_, from_dir);
+    }
     compaction_options options(from_dir, recover_max_parallelism_, file_names);
     options.set_sort_settings(impl_->sort_arena_size_bytes(), impl_->sort_merge_fanin(), impl_->sort_work_dir_parent());
     dblog_scan logscan = make_dblog_scan(options);
     wal_sorter sorter(logscan, options.get_sort_settings(), options.get_sort_work_dir_parent());
-    wal_scan_result scanned = scan_wals(logscan, sorter, options, {});
+    wal_scan_result scanned =
+        remote_recovery ? create_sorted_files_from_transferred_wals(logscan, sorter, *impl_)
+                        : scan_wals(logscan, sorter, options, {});
     epoch_id_switched_.store(scanned.max_appeared_epoch);
     epoch_id_informed_.store(scanned.max_appeared_epoch);
     // the boundary of this scan is the durable epoch read from the epoch files

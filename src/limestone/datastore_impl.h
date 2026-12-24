@@ -47,6 +47,7 @@
 #include "logdir_file_registry.h"
 #include "log_transfer_mode.h"
 #include "manifest.h"
+#include "snapshot_impl.h"
 #include "replication/replica_connector.h"
 #include "replication/replication_endpoint.h"
 #include <replication/replication_config_loader.h>
@@ -214,6 +215,35 @@ public:
     void start_remote_transfers(boost::filesystem::path const& location,
                                 std::vector<limestone::internal::remote_file_entry> const& root_entries,
                                 limestone::internal::compaction_catalog const& catalog);
+
+    /**
+     * @brief Waits until the pulls of the files that the cursors need to start reading succeed.
+     * @details Waits for the pull of the locator file of the compacted WAL file to succeed. If the snapshot file
+     * becomes the primary file, it also waits for the pull of the compacted WAL file to succeed.
+     * It must be called after start_remote_transfers(), and after the snapshot file and its locator file are
+     * created.
+     * @param location the log directory
+     * @throws limestone_exception if the transfer is cancelled before they succeed, or a locator file is invalid
+     * @throws limestone_io_exception if the size of the snapshot file cannot be obtained, or a locator file cannot
+     *         be read
+     */
+    void wait_for_files_required_by_cursors(boost::filesystem::path const& location);
+
+    /**
+     * @brief Returns a string that describes why the transfer of the remote recovery was cancelled.
+     * @details It must be called after the transfer is cancelled (for instance, after a waiting function of
+     * remote_recovery returns false).
+     * @return a string with the first failure (the operation, the target and the cause) if the transfer was
+     *         cancelled by a failure, or a string that says so if it was cancelled by a stop request (stop())
+     */
+    [[nodiscard]] std::string remote_transfer_cancellation_message() const;
+
+    /**
+     * @brief Returns what is needed to read the compacted WAL file as a file being transferred.
+     * @return it, if this is the remote recovery and the pull of the compacted WAL file has not succeeded yet;
+     *         nullopt otherwise
+     */
+    [[nodiscard]] std::optional<limestone::internal::compacted_file_transfer> get_compacted_file_transfer() const;
 
     /**
      * @brief Stops the background threads of the remote recovery and waits for them to end. Does nothing if the
@@ -998,6 +1028,10 @@ private:
     // It registers the files whose pulls succeed in file_registry_, so it is declared after file_registry_ (and
     // destroyed before it)
     std::unique_ptr<limestone::internal::remote_recovery> remote_recovery_{};
+
+    // The size of the compacted WAL file received in the listing of the source server. Empty if there is no
+    // compacted WAL file to transfer
+    std::optional<std::uint64_t> remote_compacted_file_size_{};
 
     // The live blob_pools and the next_blob_id at the creation of each. The blob GC at
     // online compaction takes the minimum of these values as its boundary and considers

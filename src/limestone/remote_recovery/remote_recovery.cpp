@@ -128,6 +128,7 @@ void remote_recovery::start_pulls(transfer_targets const& targets, std::uint64_t
             pull_queue_.push_back({entry.path, file_kind::compacted});
         }
         remaining_wal_files_ = targets.wal_files.size();
+        remaining_locator_files_ = targets.locator_files.size();
         remaining_compacted_files_ = targets.compacted_files.size();
         no_wal_files = remaining_wal_files_ == 0;
         no_compacted_files = remaining_compacted_files_ == 0;
@@ -189,6 +190,23 @@ bool remote_recovery::wait_until_finished() {
     std::unique_lock<std::mutex> lock(mutex_);
     thread_finished_.wait(lock, [this] { return running_threads_ == 0; });
     return ! cancelled_;
+}
+
+bool remote_recovery::wait_for_locator_files() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    pull_progressed_.wait(lock, [this] { return remaining_locator_files_ == 0 || cancelled_; });
+    return remaining_locator_files_ == 0;
+}
+
+bool remote_recovery::wait_for_compacted_files() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    pull_progressed_.wait(lock, [this] { return remaining_compacted_files_ == 0 || cancelled_; });
+    return remaining_compacted_files_ == 0;
+}
+
+bool remote_recovery::cancelled() const {
+    std::scoped_lock<std::mutex> const lock(mutex_);
+    return cancelled_;
 }
 
 std::optional<transfer_failure> remote_recovery::failure() const {
@@ -356,6 +374,14 @@ void remote_recovery::apply_pull_success(pull_item const& item) {
         }
         return;
     }
+    if (item.kind == file_kind::locator) {
+        {
+            std::scoped_lock<std::mutex> const lock(mutex_);
+            --remaining_locator_files_;
+        }
+        pull_progressed_.notify_all();
+        return;
+    }
     if (item.kind == file_kind::compacted) {
         bool all_pulled = false;
         {
@@ -366,6 +392,7 @@ void remote_recovery::apply_pull_success(pull_item const& item) {
         if (all_pulled) {
             mark_compacted_files_written();
         }
+        pull_progressed_.notify_all();
     }
 }
 
@@ -392,6 +419,7 @@ void remote_recovery::cancel_as_failure(transfer_failure failure) {
 
 void remote_recovery::cancel_transfers() {
     // wake up all the waiting threads and the readers
+    pull_progressed_.notify_all();
     wal_file_queue_.abort();
     compacted_file_state_->store(file_write_state::failed);
     if (blob_list_file_) {

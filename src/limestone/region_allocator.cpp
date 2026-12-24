@@ -33,8 +33,7 @@ region_allocator::region_allocator(locator snapshot_locator, std::optional<locat
     if (region_records_ == 0) {
         LOG_LP(FATAL) << "region records is 0";
     }
-    // the file with more records is the primary; the compacted WAL file on a tie
-    if (compacted_locator_.has_value() && compacted_locator_->record_count() >= snapshot_locator_.record_count()) {
+    if (compacted_locator_.has_value() && compacted_file_is_primary(snapshot_locator_, *compacted_locator_)) {
         primary_is_snapshot_ = false;
         primary_ = &*compacted_locator_;
         secondary_ = &snapshot_locator_;
@@ -61,6 +60,12 @@ std::optional<region_range> region_allocator::allocate(log_entry_reader& snapsho
         return compute_range(j, snapshot_reader, compacted_reader);
     }
     return compute_range(j, *compacted_reader, &snapshot_reader);
+}
+
+bool region_allocator::compacted_file_is_primary(const locator& snapshot_locator,
+                                                 const locator& compacted_locator) noexcept {
+    // the file with more records is the primary; the compacted WAL file on a tie
+    return compacted_locator.record_count() >= snapshot_locator.record_count();
 }
 
 std::size_t region_allocator::region_count() const noexcept {
