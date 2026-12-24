@@ -370,8 +370,8 @@ clang-tidy は警告 0 件 (99 ファイル)。変更した行のカバレッジ
       通常の起動とコンパクションの側 (scan_wals()) には、同じ作りが残っている。対応の要否の検討を、R6〜R9 の
       実装からの申し送りに記録した。
       テスト: ready() を通すテスト (datastore_remote_recovery_test) は、RDMA を有効にしたビルドでだけ動く。
-      状態の関数の受け渡しは、snapshot_impl の単体のテスト (partitioned_reading_test.cpp の
-      transferring_compacted_file_test) でも確かめており、こちらは、RDMA を無効にしたビルドでも動く。途中まで
+      状態の関数の受け渡しは、snapshot_impl の単体のテスト (partitioned_reading_test の、名前が transfer_ で
+      始まる 6 件) でも確かめており、こちらは、RDMA を無効にしたビルドでも動く。途中まで
       届いたファイルを、届いた分から読む場面は、単体のテストで通している。通せていない場面: 届いた WAL
       ファイルが壊れていて、走査の例外がそのまま出る場面。スナップショットファイルが主ファイルのときに、
       転送中の情報を設定して読む場面 (ready() が待つので、実際には起きない)。
@@ -381,7 +381,12 @@ clang-tidy は警告 0 件 (99 ファイル)。変更した行のカバレッジ
       remote_transfer_cancellation_message() の内容を付けて失敗にする。
       残り: 設計メモ 4.4 節 (状態の関数を渡す条件の書き方) と 4.7 節 (ready() の失敗の扱い) に、上の決定を
       反映する。
-- [ ] 8-8-4 節目: フルスイート (build/、build-rdma/)。
+- [x] 8-8-4 節目: フルスイート (build/、build-rdma/)。
+      メモ (2026-12-24): フルスイート (ctest -j 8) で、test_suite_naming_check が失敗した。8-8-3 で足した単体の
+      テストを、partitioned_reading_test.cpp の中に、別の名前のスイートとして置いていたためである (スイートの
+      名前は、ファイルの名前と同じにする決まり。名前の違うスイートは、ctest のどの項目からも実行されない)。
+      6 件を、既存のスイート partitioned_reading_test へ移した。直した後は、build/ と build-rdma/ のどちらも、
+      150 件すべて合格した。
 
 #### 9. 転送完了待ち API [ ]
 
