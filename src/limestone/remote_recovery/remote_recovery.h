@@ -33,6 +33,7 @@
 #include <blob_file_resolver.h>
 #include <file_operations.h>
 #include <input_file_queue.h>
+#include <logdir_file_registry.h>
 #include <log_entry/file_write_state.h>
 #include <remote_recovery/blob_list_file.h>
 #include <remote_recovery/blob_space_budget.h>
@@ -76,9 +77,13 @@ public:
      * @param client the client, not connected yet
      * @param log_dir the log directory of the server being started
      * @param ops the file operations. It must outlive this object
+     * @param registry the registry of the files in the log directory of the server being started. The files
+     *                 directly under the log directory whose pulls succeed are registered in it: the control
+     *                 files from the calling thread, and the other files from the pull threads. The BLOB files
+     *                 are not registered. It must outlive this object
      */
     remote_recovery(std::unique_ptr<startup_file_transfer_client_base> client, boost::filesystem::path log_dir,
-                    file_operations& ops);
+                    file_operations& ops, logdir_file_registry& registry);
 
     /**
      * @brief Calls stop() if it has not been called yet.
@@ -188,6 +193,7 @@ private:
     std::unique_ptr<startup_file_transfer_client_base> client_;
     boost::filesystem::path log_dir_;
     file_operations& ops_;
+    logdir_file_registry& registry_;
     blob_file_resolver blob_file_resolver_;
     blob_space_budget blob_space_budget_{};
     input_file_queue wal_file_queue_{};
@@ -273,6 +279,8 @@ private:
 
     /**
      * @brief Reflects the success of a pull in the input queue and the state of the compacted WAL files.
+     *        If the file is not a BLOB file, it is also registered in the registry of the files in the log
+     *        directory.
      * @param item the file whose pull has succeeded
      */
     void apply_pull_success(pull_item const& item);

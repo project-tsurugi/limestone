@@ -97,6 +97,24 @@ void write_epoch_to_file_internal(const std::string& file_path, epoch_id_type ep
 }
 
 /**
+ * @brief Returns the greatest of the epochs recorded in the rotated epoch files (the durable epoch).
+ * @param log_dir the log directory. The epoch file is also read if it exists
+ * @return the durable epoch, or nullopt if there is no rotated epoch file or none of them has an entry
+ * @throws limestone_exception if a file is broken
+ * @throws limestone_io_exception if a file cannot be read
+ */
+std::optional<epoch_id_type> durable_epoch_in_rotated_files(const boost::filesystem::path& log_dir) {
+    std::optional<epoch_id_type> greatest{};
+    for (const boost::filesystem::path& rotated_file : limestone::internal::filter_epoch_files(log_dir)) {
+        const std::optional<epoch_id_type> epoch = limestone::internal::last_durable_epoch(rotated_file);
+        if (epoch.has_value() && (!greatest.has_value() || greatest.value() < epoch.value())) {
+            greatest = epoch;
+        }
+    }
+    return greatest;
+}
+
+/**
  * @brief The mark of a running compaction. Ends the run of the compaction when it is destroyed.
  */
 class compaction_running_mark {
@@ -134,9 +152,10 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
             LOG_LP(ERROR) << err_msg;
             throw limestone_exception(exception_type::initialization_failure, err_msg);
         }
-        // Temporary: the startup in this mode fails until the startup of the remote recovery is implemented
-        if (mode_result.mode == internal::log_transfer_mode::remote_recovery_rdma) {
-            std::string err_msg = "the log transfer mode remote-recovery-rdma is not supported yet";
+        const bool remote_recovery = impl_->is_remote_recovery();
+        if (remote_recovery && !impl_->get_startup_file_transfer_settings_result().ok) {
+            std::string err_msg = "invalid startup file transfer settings: "
+                + impl_->get_startup_file_transfer_settings_result().error_message;
             LOG_LP(ERROR) << err_msg;
             throw limestone_exception(exception_type::initialization_failure, err_msg);
         }
@@ -240,11 +259,20 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
         LOG(INFO) << "/:limestone:config:datastore setting log location = " << location_.string();
         // checked before the log directory is created, initialized or locked
         internal::remote_recovery_marker::verify_absent(location_, impl_->file_ops());
+        if (!remote_recovery) {
+            impl_->remove_stale_blob_list_file(location_);
+        }
         boost::system::error_code error;
         const bool result_check = boost::filesystem::exists(location_, error);
         boost::filesystem::path manifest_path = boost::filesystem::path(location_) / std::string(internal::manifest::file_name);
         boost::filesystem::path compaction_catalog_path= boost::filesystem::path(location_) / compaction_catalog::get_catalog_filename();
-        if (!result_check || error) {
+        // the listing directly under the log directory of the source server, received in the remote recovery
+        std::vector<internal::remote_file_entry> remote_root_entries{};
+        if (remote_recovery) {
+            // the manifest file is not created; the one received from the source server is used. The lock (flock)
+            // is acquired and the format version is verified here as well
+            remote_root_entries = impl_->begin_remote_recovery(location_);
+        } else if (!result_check || error) {
             impl_->create_log_directory(location_);
             internal::setup_initial_logdir(location_);
             impl_->file_registry().add(manifest_path);
@@ -263,10 +291,14 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
             }
         }
 
-        impl_->acquire_manifest_lock(location_);
+        // in the remote recovery, begin_remote_recovery() has acquired the lock (flock). The format version is
+        // not migrated
+        if (!remote_recovery) {
+            impl_->acquire_manifest_lock(location_);
 
-        auto migration_info = internal::check_and_migrate_logdir_format(location_);
-        impl_->set_migration_info(migration_info);
+            auto migration_info = internal::check_and_migrate_logdir_format(location_);
+            impl_->set_migration_info(migration_info);
+        }
 
         impl_->file_registry().add(compaction_catalog_path);
         compaction_catalog_ = std::make_unique<compaction_catalog>(compaction_catalog::from_catalog_file(location_));
@@ -281,9 +313,12 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
         // as an ordinary WAL and, having no remove entries, would resurrect deleted
         // records. The removal therefore has to precede the scan and the snapshot
         // construction.
-        for (const boost::filesystem::path& removed_orphan :
-             internal::remove_orphan_compaction_files(location_, *compaction_catalog_)) {
-            impl_->file_registry().subtract(removed_orphan);
+        // not done in the remote recovery (the log directory has only the control files at this point)
+        if (!remote_recovery) {
+            for (const boost::filesystem::path& removed_orphan :
+                 internal::remove_orphan_compaction_files(location_, *compaction_catalog_)) {
+                impl_->file_registry().subtract(removed_orphan);
+            }
         }
 
         // Clean up the outputs a crash during the write phase left in the temporary
@@ -291,12 +326,15 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
         // catalog) and never appears directly under the log directory, so it cannot
         // affect the data. A failure therefore does not stop the startup (leaving the
         // remnants only leaks disk space).
-        boost::system::error_code temp_cleanup_error;
-        boost::filesystem::remove_all(location_ / compaction_catalog::get_compaction_temp_dirname(), temp_cleanup_error);
-        if (temp_cleanup_error) {
-            LOG_LP(WARNING) << "failed to clean up the compaction temporary directory '"
-                            << (location_ / compaction_catalog::get_compaction_temp_dirname()).string()
-                            << "': " << temp_cleanup_error.message();
+        // not done in the remote recovery
+        if (!remote_recovery) {
+            boost::system::error_code temp_cleanup_error;
+            boost::filesystem::remove_all(location_ / compaction_catalog::get_compaction_temp_dirname(), temp_cleanup_error);
+            if (temp_cleanup_error) {
+                LOG_LP(WARNING) << "failed to clean up the compaction temporary directory '"
+                                << (location_ / compaction_catalog::get_compaction_temp_dirname()).string()
+                                << "': " << temp_cleanup_error.message();
+            }
         }
 
         // Verify consistency between the compaction catalog and the WAL files.
@@ -304,7 +342,9 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
         // by a cursor. Fail fast instead of corrupting data silently.
         // (The converse case, a compaction output on disk that the catalog does not
         // record, is resolved by the orphan removal above.)
-        {
+        // Not done in the remote recovery: the files registered in the catalog have not arrived yet. That the
+        // listing of the source server has them is checked when the files to transfer are determined
+        if (!remote_recovery) {
             // At most one compacted file may be registered.
             // get_current_compacted_file_name() relies on this check and returns the
             // first record.
@@ -377,6 +417,23 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
 
         epoch_file_path_ = location_ / std::string(limestone::internal::epoch_file_name);
         tmp_epoch_file_path_ = location_ / std::string(limestone::internal::tmp_epoch_file_name);
+        if (remote_recovery) {
+            // if the source server had no epoch file but only rotated epoch files, create an epoch file with the
+            // durable epoch read from them. If none of them has an entry, the existing step below creates an
+            // empty epoch file
+            boost::system::error_code epoch_exists_error;
+            if (!boost::filesystem::exists(epoch_file_path_, epoch_exists_error)) {
+                const std::optional<epoch_id_type> rotated_epoch = durable_epoch_in_rotated_files(location_);
+                if (rotated_epoch.has_value()) {
+                    write_epoch_to_file_internal(epoch_file_path_.string(), rotated_epoch.value(),
+                                                 file_write_mode::overwrite);
+                    if (impl_->file_ops().fsync_directory(location_) != 0) {
+                        LOG_AND_THROW_IO_EXCEPTION("fail to fsync directory: " + location_.string(), errno);
+                    }
+                    impl_->file_registry().add(epoch_file_path_);
+                }
+            }
+        }
         const bool result = boost::filesystem::exists(epoch_file_path_, error);
         if (!result || error) {
             FILE* strm = fopen(epoch_file_path_.c_str(), "a");  // NOLINT(*-owning-memory)
@@ -404,7 +461,12 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
         recover_max_parallelism_ = sort_threads;
         LOG(INFO) << "/:limestone:config:datastore setting the number of recover process thread = " << recover_max_parallelism_;
 
-        impl_->create_blob_directories(location_);
+        if (remote_recovery) {
+            // begin_remote_recovery() has created the blob directory
+            impl_->start_remote_transfers(location_, remote_root_entries, *compaction_catalog_);
+        } else {
+            impl_->create_blob_directories(location_);
+        }
         VLOG_LP(log_debug) << "datastore is created, location = " << location_.string();
     } catch (...) {
         HANDLE_EXCEPTION_AND_ABORT();
@@ -884,6 +946,9 @@ std::future<void> datastore::shutdown() noexcept {
     if (impl_->get_compaction_worker_launcher()) {
         impl_->get_compaction_worker_launcher()->close();
     }
+
+    // Stop the background threads of the remote recovery. The marker file is not removed
+    impl_->stop_remote_recovery();
 
     // Disable the send of a compaction boundary message from now on. The control channel is closed and the RDMA
     // send streams are released below, while the online compaction worker is stopped only after that. No send is

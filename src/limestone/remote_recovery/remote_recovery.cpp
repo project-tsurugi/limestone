@@ -23,10 +23,12 @@
 namespace limestone::internal {
 
 remote_recovery::remote_recovery(std::unique_ptr<startup_file_transfer_client_base> client,
-                                 boost::filesystem::path log_dir, file_operations& ops)
+                                 boost::filesystem::path log_dir, file_operations& ops,
+                                 logdir_file_registry& registry)
     : client_(std::move(client)),
       log_dir_(std::move(log_dir)),
       ops_(ops),
+      registry_(registry),
       blob_file_resolver_(log_dir_),
       compacted_file_state_(std::make_shared<std::atomic<file_write_state>>(file_write_state::writing)) {}
 
@@ -76,6 +78,7 @@ void remote_recovery::pull_control_files(std::vector<remote_file_entry> const& c
             cancel_as_failure({"pull", entry.path, result.error_message});
             LOG_AND_THROW_EXCEPTION("Failed to pull " + entry.path.string() + ": " + result.error_message);
         }
+        registry_.add(log_dir_ / entry.path);
     }
 }
 
@@ -332,6 +335,11 @@ std::optional<remote_recovery::pull_item> remote_recovery::take_next_item() {
 }
 
 void remote_recovery::apply_pull_success(pull_item const& item) {
+    if (item.kind != file_kind::blob) {
+        // register before reflecting in the input queue and the state, so that the file is already registered
+        // when the reader of the arrived file starts
+        registry_.add(log_dir_ / item.path);
+    }
     if (item.kind == file_kind::wal) {
         // push to the queue only after the pull has succeeded, so the reader never reads a file being
         // transferred

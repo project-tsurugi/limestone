@@ -37,6 +37,7 @@
 
 #include "blob_file_garbage_collector.h"
 #include "blob_file_resolver.h"
+#include "compaction_catalog.h"
 #include "compaction_settings.h"
 #include "blob_pool_impl.h"
 #include "compaction_worker_launcher.h"
@@ -53,8 +54,10 @@
 #include <rdma/rdma_receiver_base.h>
 #include <rdma/rdma_send_stream_base.h>
 #include <rdma/rdma_sender_base.h>
+#include <remote_recovery/remote_recovery.h>
 #include <remote_recovery/startup_file_transfer_client_base.h>
 #include <remote_recovery/startup_file_transfer_client_factory.h>
+#include <remote_recovery/startup_file_transfer_settings.h>
 
 namespace limestone::api {
 
@@ -154,6 +157,73 @@ public:
     ///        default (make_startup_file_transfer_client())
     static void set_startup_file_transfer_client_factory_for_test(
         limestone::internal::startup_file_transfer_client_factory* factory) noexcept;
+
+    /// @brief returns whether the mode is the one that starts with the remote recovery
+    [[nodiscard]] bool is_remote_recovery() const noexcept;
+
+    /// @brief returns the result of loading the connection settings of the file transfer from the values of the
+    ///        environment variables. It is meaningful only in the mode that starts with the remote recovery (in
+    ///        the other modes, they are not loaded and the result is a failure)
+    [[nodiscard]] limestone::internal::startup_file_transfer_settings_parse_result const&
+    get_startup_file_transfer_settings_result() const noexcept;
+
+    /**
+     * @brief In a normal startup, removes the list file of the BLOB files that the previous remote recovery left,
+     *        if any.
+     * @param location the log directory
+     * @throws limestone_io_exception if the removal or the fsync of the blob directory fails
+     */
+    void remove_stale_blob_list_file(boost::filesystem::path const& location) const;
+
+    /**
+     * @brief Begins the remote recovery. Runs on the calling thread until the control files are received and the
+     *        lock on the manifest file is acquired.
+     * @details The steps are in this order. Verifies that the log directory does not exist or is empty. Creates
+     * the log directory if it does not exist. Creates the marker file. Creates the blob directory and its
+     * subdirectories. Connects to the source server. Receives the listing directly under the log directory.
+     * Pulls the control files. Acquires the lock (flock) on the manifest file. Verifies that the format version
+     * of the manifest file matches that of this server.
+     * The files whose pulls succeed are registered in the registry of the files in the log directory
+     * (file_registry()).
+     * It can be called only if get_startup_file_transfer_settings_result() is a success.
+     * @param location the log directory
+     * @return the listing directly under the log directory of the source server
+     * @throws limestone_exception if the log directory is not empty, the connection, the listing or a pull
+     *         fails, the listing lacks a control file, the listing has the marker file, another process is using
+     *         the log directory, the manifest file cannot be read, or the format version does not match
+     * @throws limestone_io_exception if a directory or the marker file cannot be created, or the lock cannot be
+     *         acquired
+     */
+    [[nodiscard]] std::vector<limestone::internal::remote_file_entry> begin_remote_recovery(
+        boost::filesystem::path const& location);
+
+    /**
+     * @brief Determines the files to transfer, checks the free space, and starts the rest of the transfer on
+     *        background threads.
+     * @details Starts the listing of the blob directory and the pulls of the WAL files and the files after
+     * them, and returns without waiting for them to complete.
+     * It can be called only after begin_remote_recovery().
+     * @param location the log directory
+     * @param root_entries the listing that begin_remote_recovery() returned
+     * @param catalog the compaction catalog received
+     * @throws limestone_exception if the listing lacks a file registered in the catalog, or the free space is
+     *         not enough
+     * @throws limestone_io_exception if the free space cannot be obtained, or the list file of the BLOB files
+     *         cannot be created
+     */
+    void start_remote_transfers(boost::filesystem::path const& location,
+                                std::vector<limestone::internal::remote_file_entry> const& root_entries,
+                                limestone::internal::compaction_catalog const& catalog);
+
+    /**
+     * @brief Stops the background threads of the remote recovery and waits for them to end. Does nothing if the
+     *        remote recovery has not been begun.
+     */
+    void stop_remote_recovery();
+
+    /// @brief returns the object that transfers the files in the remote recovery, or nullptr if the remote
+    ///        recovery has not been begun
+    [[nodiscard]] limestone::internal::remote_recovery* get_remote_recovery() const noexcept;
 
     /// @brief sets the settings of the sort other than the threads. The datastore sets the checked values at its
     ///        construction
@@ -710,6 +780,13 @@ public:
         rdma_data_sender_factory factory) noexcept;
 
 private:
+    /**
+     * @brief Verifies that the format version of the manifest file received matches that of this server.
+     * @param location the log directory
+     * @throws limestone_exception if the manifest file cannot be read, or the format version does not match
+     */
+    void verify_remote_manifest(boost::filesystem::path const& location) const;
+
     [[nodiscard]] limestone::internal::blob_file_resolver& require_blob_file_resolver() noexcept;
     [[nodiscard]] limestone::internal::blob_file_resolver const& require_blob_file_resolver() const noexcept;
 
@@ -835,6 +912,13 @@ private:
         replication::load_replication_config_from_environment(
             log_transfer_environment_, log_transfer_mode_result_.mode)};
 
+    // The connection settings of the file transfer. They are loaded only in the mode that starts with the remote
+    // recovery
+    limestone::internal::startup_file_transfer_settings_parse_result startup_file_transfer_settings_result_{
+        log_transfer_mode_result_.mode == internal::log_transfer_mode::remote_recovery_rdma
+            ? limestone::internal::load_startup_file_transfer_settings(log_transfer_environment_)
+            : limestone::internal::startup_file_transfer_settings_parse_result{}};
+
     // Environment variable flags
     bool async_session_close_enabled_;
     bool async_group_commit_enabled_;
@@ -909,6 +993,11 @@ private:
 
     // File descriptor for file lock (flock) on the manifest file
     int fd_for_flock_{-1};
+
+    // The object that transfers the files in the remote recovery. Empty if the remote recovery has not been begun.
+    // It registers the files whose pulls succeed in file_registry_, so it is declared after file_registry_ (and
+    // destroyed before it)
+    std::unique_ptr<limestone::internal::remote_recovery> remote_recovery_{};
 
     // The live blob_pools and the next_blob_id at the creation of each. The blob GC at
     // online compaction takes the minimum of these values as its boundary and considers

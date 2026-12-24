@@ -199,15 +199,6 @@ TEST_F(replication_config_loader_test, datastore_construction_succeeds_in_rdma_m
     EXPECT_NO_THROW(limestone::api::datastore_test ds{conf});
 }
 
-// Temporary: the startup in this mode fails until the startup of the remote recovery is implemented
-TEST_F(replication_config_loader_test, datastore_construction_fails_in_remote_recovery_mode) {
-    log_transfer_environment_.log_transfer_mode = "remote-recovery-rdma";
-    log_transfer_environment_.rdma_handshake_socket = "/tmp/hs.sock";
-    log_transfer_environment_.rdma_service_id = "100";
-    auto conf = make_conf();
-    EXPECT_THROW(limestone::api::datastore_test ds{conf}, limestone::api::limestone_exception);
-}
-
 #else // LIMESTONE_ENABLE_RDMA
 
 TEST_F(replication_config_loader_test, rdma_mode_is_rejected_without_rdma_build) {

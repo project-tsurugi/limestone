@@ -40,6 +40,7 @@
 
 #include <file_operations.h>
 #include <input_file_queue.h>
+#include <logdir_file_registry.h>
 #include <log_entry/file_write_state.h>
 #include <remote_recovery/remote_recovery.h>
 #include <remote_recovery/startup_file_transfer_client_base.h>
@@ -316,6 +317,7 @@ protected:
     std::unique_ptr<injecting_client> owned_client_{std::make_unique<injecting_client>(local_client_)};
     injecting_client& client_{*owned_client_};
     real_file_operations real_ops_{};
+    limestone::internal::logdir_file_registry registry_{};
 };
 
 // The files of all the kinds arrive, and the transfer completes successfully. The WAL files enter the input queue,
@@ -323,7 +325,7 @@ protected:
 // is not pulled. stop() after the success changes neither the queue nor the state.
 TEST_F(remote_recovery_test, pulls_the_files_of_all_kinds) {
     write_all_source_files();
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
 
     recovery.start_blob_listing();
@@ -336,6 +338,9 @@ TEST_F(remote_recovery_test, pulls_the_files_of_all_kinds) {
     }
     EXPECT_FALSE(boost::filesystem::exists(log_dir() / not_blob));
     EXPECT_EQ(control_.completed_pulls().size(), 7U);
+    // the files other than the BLOB files are registered in the registry of the files in the log directory
+    EXPECT_EQ(registry_.files(), (std::set<boost::filesystem::path>{log_dir() / wal_a, log_dir() / wal_b,
+                                                                    log_dir() / locator, log_dir() / compacted}));
 
     std::set<boost::filesystem::path> queued{};
     while (std::optional<scan_input> input = recovery.wal_file_queue().pop()) {
@@ -358,7 +363,7 @@ TEST_F(remote_recovery_test, pulls_the_files_of_all_kinds) {
 TEST_F(remote_recovery_test, pulls_in_the_order_of_the_kinds) {
     write_all_source_files();
     control_.set_max_concurrent_pulls(1);
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
 
     recovery.start_blob_listing();
@@ -374,7 +379,7 @@ TEST_F(remote_recovery_test, pulls_in_the_order_of_the_kinds) {
 TEST_F(remote_recovery_test, wal_file_enters_the_queue_only_after_its_pull_succeeds) {
     write_all_source_files();
     control_.hold_pull(wal_a);
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
 
     recovery.start_blob_listing();
@@ -405,7 +410,7 @@ TEST_F(remote_recovery_test, queue_is_closed_at_the_start_if_there_is_no_wal_fil
     control_.hold_pull(compacted);
     transfer_targets targets = all_targets();
     targets.wal_files.clear();
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
 
     recovery.start_blob_listing();
@@ -427,7 +432,7 @@ TEST_F(remote_recovery_test, state_becomes_written_at_the_start_if_there_is_no_c
     transfer_targets targets = all_targets();
     targets.locator_files.clear();
     targets.compacted_files.clear();
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
 
     EXPECT_EQ(recovery.compacted_file_state()->load(), file_write_state::writing);
@@ -448,7 +453,7 @@ TEST_F(remote_recovery_test, state_stays_writing_until_all_the_compacted_files_a
     control_.hold_pull(second_compacted);
     transfer_targets targets = all_targets();
     targets.compacted_files.push_back({second_compacted, 1});
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
 
     recovery.start_blob_listing();
@@ -468,7 +473,7 @@ TEST_F(remote_recovery_test, blob_files_are_pulled_before_the_listing_completes)
     write_all_source_files();
     control_.set_list_chunk_size(1);
     client_.hold_listing_before_chunk(1);
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
 
     recovery.start_blob_listing();
@@ -490,7 +495,7 @@ TEST_F(remote_recovery_test, pull_failure_cancels_the_transfer) {
     write_all_source_files();
     control_.set_max_concurrent_pulls(1);
     control_.fail_pull(wal_b, "injected pull failure");
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
 
     recovery.start_blob_listing();
@@ -509,7 +514,7 @@ TEST_F(remote_recovery_test, failure_after_the_compacted_file_is_pulled_makes_th
     write_all_source_files();
     control_.set_max_concurrent_pulls(1);
     control_.fail_pull(blob_b, "injected pull failure");
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
 
     recovery.start_blob_listing();
@@ -524,7 +529,7 @@ TEST_F(remote_recovery_test, failure_after_the_compacted_file_is_pulled_makes_th
 TEST_F(remote_recovery_test, listing_failure_cancels_the_transfer) {
     write_all_source_files();
     control_.fail_list_files("blob", "injected listing failure");
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
 
     recovery.start_blob_listing();
@@ -542,7 +547,7 @@ TEST_F(remote_recovery_test, start_pulls_throws_if_the_blob_files_already_exceed
     write_all_source_files();
     control_.set_list_chunk_size(1);
     client_.hold_listing_before_chunk(2);
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
 
     recovery.start_blob_listing();
@@ -562,7 +567,7 @@ TEST_F(remote_recovery_test, start_pulls_throws_if_the_blob_files_already_exceed
 TEST_F(remote_recovery_test, blob_files_exceeding_the_capacity_after_the_start_cancel_the_transfer) {
     write_all_source_files();
     client_.hold_listing_before_chunk(0);
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
 
     recovery.start_blob_listing();
@@ -579,7 +584,7 @@ TEST_F(remote_recovery_test, blob_files_exceeding_the_capacity_after_the_start_c
 // If the total size is exactly the capacity, the transfer succeeds.
 TEST_F(remote_recovery_test, blob_files_of_exactly_the_capacity_are_pulled) {
     write_all_source_files();
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
 
     recovery.start_blob_listing();
@@ -594,7 +599,7 @@ TEST_F(remote_recovery_test, failure_of_appending_to_the_blob_list_file_cancels_
     write_all_source_files();
     failing_file_operations ops{};
     ops.fail_fwrite_ = true;
-    remote_recovery recovery(std::move(owned_client_), log_dir(), ops);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), ops, registry_);
     recovery.connect();
 
     recovery.start_blob_listing();
@@ -609,7 +614,7 @@ TEST_F(remote_recovery_test, failure_of_reading_the_blob_list_file_cancels_the_t
     write_all_source_files();
     failing_file_operations ops{};
     ops.fail_pread_ = true;
-    remote_recovery recovery(std::move(owned_client_), log_dir(), ops);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), ops, registry_);
     recovery.connect();
 
     recovery.start_blob_listing();
@@ -625,7 +630,7 @@ TEST_F(remote_recovery_test, failure_of_reading_the_blob_list_file_cancels_the_t
 TEST_F(remote_recovery_test, stop_before_the_completion_cancels_the_transfer) {
     write_all_source_files();
     control_.hold_pull(wal_a);
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
     recovery.start_blob_listing();
     recovery.start_pulls(all_targets(), large_capacity);
@@ -644,7 +649,7 @@ TEST_F(remote_recovery_test, stop_before_the_completion_cancels_the_transfer) {
 TEST_F(remote_recovery_test, stop_before_start_pulls_cancels_the_listing) {
     write_all_source_files();
     client_.hold_listing_before_chunk(0);
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
     recovery.start_blob_listing();
     ASSERT_TRUE(client_.wait_for_listing_held(wait_limit));
@@ -657,7 +662,7 @@ TEST_F(remote_recovery_test, stop_before_start_pulls_cancels_the_listing) {
 
 // stop() of an object that is not connected does nothing (it does not disconnect either).
 TEST_F(remote_recovery_test, stop_without_connect_does_nothing) {
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
 
     recovery.stop();
 
@@ -668,7 +673,7 @@ TEST_F(remote_recovery_test, stop_without_connect_does_nothing) {
 
 // stop() of an object that is only connected disconnects.
 TEST_F(remote_recovery_test, stop_after_connect_disconnects) {
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
 
     recovery.stop();
@@ -684,7 +689,7 @@ TEST_F(remote_recovery_test, destructor_stops_the_threads) {
     control_.hold_pull(wal_a);
     std::shared_ptr<std::atomic<file_write_state>> state{};
     {
-        remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+        remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
         recovery.connect();
         state = recovery.compacted_file_state();
         recovery.start_blob_listing();
@@ -702,7 +707,7 @@ TEST_F(remote_recovery_test, start_blob_listing_throws_if_the_blob_list_file_exi
         std::ofstream existing((log_dir() / "blob" / "remote_recovery_blob_list").string());
         existing << "existing";
     }
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
 
     EXPECT_THROW(recovery.start_blob_listing(), limestone_io_exception);
@@ -711,7 +716,7 @@ TEST_F(remote_recovery_test, start_blob_listing_throws_if_the_blob_list_file_exi
 // A failure of the connection throws, and the failure is recorded.
 TEST_F(remote_recovery_test, connect_failure_is_recorded) {
     control_.fail_connect("injected connect failure");
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
 
     EXPECT_THROW(recovery.connect(), limestone_exception);
 
@@ -726,7 +731,7 @@ TEST_F(remote_recovery_test, connect_failure_is_recorded) {
 TEST_F(remote_recovery_test, list_root_files_returns_the_files_directly_under_the_log_directory) {
     write_all_source_files();
     write_source_file(epoch_file, 1);
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
 
     std::vector<remote_file_entry> const entries = recovery.list_root_files();
@@ -743,7 +748,7 @@ TEST_F(remote_recovery_test, list_root_files_returns_the_files_directly_under_th
 // is disconnected.
 TEST_F(remote_recovery_test, failure_of_listing_the_root_is_recorded) {
     control_.fail_list_files(".", "injected listing failure");
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
 
     EXPECT_THROW((void) recovery.list_root_files(), limestone_exception);
@@ -756,7 +761,7 @@ TEST_F(remote_recovery_test, failure_of_listing_the_root_is_recorded) {
 TEST_F(remote_recovery_test, pull_control_files_pulls_the_files_in_the_given_order) {
     write_source_file(epoch_file, 1);
     write_source_file(manifest_file, 1);
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
 
     recovery.pull_control_files({{manifest_file, 1}, {epoch_file, 1}});
@@ -765,6 +770,9 @@ TEST_F(remote_recovery_test, pull_control_files_pulls_the_files_in_the_given_ord
     EXPECT_TRUE(boost::filesystem::exists(log_dir() / manifest_file));
     EXPECT_TRUE(boost::filesystem::exists(log_dir() / epoch_file));
     EXPECT_FALSE(recovery.failure().has_value());
+    // the control files are also registered in the registry of the files in the log directory
+    EXPECT_EQ(registry_.files(),
+              (std::set<boost::filesystem::path>{log_dir() / manifest_file, log_dir() / epoch_file}));
 }
 
 // A failure of the pull of a control file throws, and the failure is recorded. The remaining files are not pulled.
@@ -772,13 +780,15 @@ TEST_F(remote_recovery_test, failure_of_pulling_a_control_file_is_recorded) {
     write_source_file(epoch_file, 1);
     write_source_file(manifest_file, 1);
     control_.fail_pull(manifest_file, "injected pull failure");
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
 
     EXPECT_THROW(recovery.pull_control_files({{manifest_file, 1}, {epoch_file, 1}}), limestone_exception);
 
     expect_failure(recovery, "pull", manifest_file, "injected pull failure");
     EXPECT_TRUE(control_.completed_pulls().empty());
+    // the file whose pull failed is not registered
+    EXPECT_TRUE(registry_.files().empty());
     EXPECT_EQ(client_.disconnect_count(), 1);
 }
 
@@ -786,7 +796,7 @@ TEST_F(remote_recovery_test, failure_of_pulling_a_control_file_is_recorded) {
 TEST_F(remote_recovery_test, failure_of_pulling_a_locator_file_is_recorded) {
     write_all_source_files();
     control_.fail_pull(locator, "injected pull failure");
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
 
     recovery.start_blob_listing();
@@ -802,7 +812,7 @@ TEST_F(remote_recovery_test, failure_of_pulling_a_locator_file_is_recorded) {
 TEST_F(remote_recovery_test, failure_of_pulling_a_compacted_file_is_recorded) {
     write_all_source_files();
     control_.fail_pull(compacted, "injected pull failure");
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
 
     recovery.start_blob_listing();
@@ -820,7 +830,7 @@ TEST_F(remote_recovery_test, only_the_first_failure_is_recorded) {
     control_.hold_pull(wal_a);
     control_.hold_pull(wal_b);
     control_.fail_pull(wal_a, "injected pull failure");
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
     recovery.start_blob_listing();
     recovery.start_pulls(all_targets(), large_capacity);
@@ -841,7 +851,7 @@ TEST_F(remote_recovery_test, failure_of_the_disconnection_does_not_replace_the_r
     write_all_source_files();
     client_.fail_disconnect();
     control_.fail_pull(wal_a, "injected pull failure");
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
 
     recovery.start_blob_listing();
@@ -855,7 +865,7 @@ TEST_F(remote_recovery_test, failure_of_the_disconnection_does_not_replace_the_r
 // Even if list_files() throws, the listing thread catches it and records it as a failure.
 TEST_F(remote_recovery_test, exception_in_the_listing_thread_is_recorded) {
     write_all_source_files();
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
     client_.throw_exception_in_list_files();
 
@@ -870,7 +880,7 @@ TEST_F(remote_recovery_test, exception_in_the_listing_thread_is_recorded) {
 // records it as a failure.
 TEST_F(remote_recovery_test, non_standard_exception_in_the_listing_thread_is_recorded) {
     write_all_source_files();
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
     client_.throw_non_exception_in_list_files();
 
@@ -887,7 +897,7 @@ TEST_F(remote_recovery_test, non_standard_exception_in_the_listing_callback_is_r
     write_all_source_files();
     failing_file_operations ops{};
     ops.throw_in_fwrite_ = true;
-    remote_recovery recovery(std::move(owned_client_), log_dir(), ops);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), ops, registry_);
     recovery.connect();
 
     recovery.start_blob_listing();
@@ -903,7 +913,7 @@ TEST_F(remote_recovery_test, non_standard_exception_in_a_pull_thread_is_recorded
     write_all_source_files();
     failing_file_operations ops{};
     ops.throw_in_pread_ = true;
-    remote_recovery recovery(std::move(owned_client_), log_dir(), ops);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), ops, registry_);
     recovery.connect();
 
     recovery.start_blob_listing();
@@ -916,7 +926,7 @@ TEST_F(remote_recovery_test, non_standard_exception_in_a_pull_thread_is_recorded
 // start_pulls() before start_blob_listing() aborts with a FATAL log.
 TEST_F(remote_recovery_test, start_pulls_before_start_blob_listing_aborts) {
     ::testing::FLAGS_gtest_death_test_style = "threadsafe";
-    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_);
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
 
     EXPECT_DEATH(recovery.start_pulls(all_targets(), large_capacity),
