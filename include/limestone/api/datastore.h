@@ -379,7 +379,7 @@ protected:  // for tests
     auto epoch_id_record_finished_for_tests() const noexcept { return epoch_id_record_finished_.load(); }
     auto epoch_id_switched_for_tests() const noexcept { return epoch_id_switched_.load(); }
     auto next_blob_id_for_tests() const noexcept { return next_blob_id_.load(); }
-    auto& files_for_tests() const noexcept { return files_; }
+    const std::set<boost::filesystem::path>& files_for_tests() const noexcept;
     void rotate_epoch_file_for_tests() { rotate_epoch_file(); }
     void set_next_blob_id_for_tests(blob_id_type next_blob_id) noexcept { next_blob_id_.store(next_blob_id); }
     std::set<blob_id_type> get_persistent_blob_ids_for_tests() noexcept {
@@ -500,13 +500,6 @@ private:
      */
     void run_online_compaction(limestone::internal::compaction_trigger trigger);
 
-    // used for backup
-    //   (old) full backup :   target is entire <files_>
-    //   (new/prusik) backup : target is rotated files, i.e. <files_> minus active log files
-    std::set<boost::filesystem::path> files_{};
-
-    std::mutex mtx_files_{};
-
     int recover_max_parallelism_{};
 
     std::mutex mtx_epoch_file_{};
@@ -514,13 +507,6 @@ private:
     std::mutex mtx_epoch_persistent_callback_{};
 
     state state_{};
-
-    void add_file(const boost::filesystem::path& file) noexcept;
-
-    // opposite of add_file
-    void subtract_file(const boost::filesystem::path& file);
-
-    std::set<boost::filesystem::path> get_files();
 
     epoch_id_type search_max_durable_epock_id() noexcept;
 
@@ -559,9 +545,6 @@ private:
     int64_t current_unix_epoch_in_millis();
 
     std::map<storage_id_type, write_version_type> clear_storage;  
-
-    // File descriptor for file lock (flock) on the manifest file
-    int fd_for_flock_{-1};
 
     
     int epoch_write_counter = 0;

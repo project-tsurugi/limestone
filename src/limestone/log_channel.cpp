@@ -70,7 +70,7 @@ void log_channel::begin_session() {
 
 void log_channel::register_session_file(boost::filesystem::path const& log_file) {
     if (!registered_) {
-        envelope_.add_file(log_file);
+        envelope_.impl_->add_file(log_file);
         registered_ = true;
     }
 }
@@ -246,10 +246,10 @@ boost::filesystem::path log_channel::file_path() const noexcept {
 //  use this after your check
 std::string log_channel::do_rotate_file(epoch_id_type epoch) {
     boost::filesystem::path new_file = internal::rotate_pwal_file(file_path(), epoch);
-    envelope_.add_file(new_file);
+    envelope_.impl_->add_file(new_file);
 
     registered_ = false;
-    envelope_.subtract_file(location_ / file_);
+    envelope_.impl_->subtract_file(location_ / file_);
 
     return new_file.filename().string();
 }

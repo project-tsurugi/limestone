@@ -416,6 +416,55 @@ public:
             std::uint64_t transaction_id) const;
 
     /**
+     * @brief Adds a file to the set of the files of the log directory.
+     * @param file the path of the file
+     */
+    void add_file(const boost::filesystem::path& file) noexcept;
+
+    /**
+     * @brief Removes a file from the set of the files of the log directory. The opposite of add_file().
+     * @param file the path of the file
+     */
+    void subtract_file(const boost::filesystem::path& file);
+
+    /**
+     * @brief Returns a copy of the set of the files of the log directory.
+     */
+    [[nodiscard]] std::set<boost::filesystem::path> get_files();
+
+    /// @brief returns the set of the files of the log directory without taking the mutex (test-only)
+    [[nodiscard]] const std::set<boost::filesystem::path>& files_for_tests() const noexcept;
+
+    /**
+     * @brief Acquires the lock (flock) on the manifest file and keeps its file descriptor.
+     * @param location the log directory
+     * @throws limestone_exception if another process is using the log directory
+     * @throws limestone_io_exception if the lock cannot be acquired for another reason
+     */
+    void acquire_manifest_lock(boost::filesystem::path const& location);
+
+    /**
+     * @brief Releases the lock on the manifest file by closing its file descriptor. Does nothing if the lock is
+     *        not held.
+     */
+    void release_manifest_lock() noexcept;
+
+    /**
+     * @brief Creates the log directory and persists its name.
+     * @param location the log directory. It must not exist
+     * @throws limestone_io_exception if the directory cannot be created, or its parent cannot be synchronized
+     */
+    void create_log_directory(boost::filesystem::path const& location) const;
+
+    /**
+     * @brief Initializes the internal BLOB file resolver, and creates the blob directory and its subdirectories
+     *        that do not exist. The names of the created directories are persisted.
+     * @param location the log directory
+     * @throws limestone_io_exception if a directory cannot be created or synchronized
+     */
+    void create_blob_directories(boost::filesystem::path const& location);
+
+    /**
      * @brief Initializes the internal BLOB file resolver for this datastore location.
      * @param location datastore location.
      */
@@ -870,6 +919,16 @@ private:
     // Resolver for local BLOB file paths. Owned by datastore_impl so internal
     // replication/restore paths can resolve paths without using public APIs.
     std::unique_ptr<limestone::internal::blob_file_resolver> blob_file_resolver_{};
+
+    // used for backup
+    //   (old) full backup :   target is entire <files_>
+    //   (new/prusik) backup : target is rotated files, i.e. <files_> minus active log files
+    std::set<boost::filesystem::path> files_{};
+
+    std::mutex mtx_files_{};
+
+    // File descriptor for file lock (flock) on the manifest file
+    int fd_for_flock_{-1};
 
     // The live blob_pools and the next_blob_id at the creation of each. The blob GC at
     // online compaction takes the minimum of these values as its boundary and considers

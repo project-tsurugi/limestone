@@ -52,6 +52,7 @@
 #include <rdma/rdma_handshake_payload.h>
 #include <rdma/rdma_receive_event.h>
 #include <log_channel_impl.h>
+#include <internal.h>
 #include <manifest.h>
 
 namespace limestone::api {
@@ -1110,6 +1111,108 @@ blob_reference_tag_type datastore_impl::generate_reference_tag(
     std::memcpy(&tag, md.data(), sizeof(blob_reference_tag_type));
 
     return tag;
+}
+
+void datastore_impl::add_file(const boost::filesystem::path& file) noexcept {
+    std::scoped_lock<std::mutex> lock(mtx_files_);
+
+    files_.insert(file);
+}
+
+void datastore_impl::subtract_file(const boost::filesystem::path& file) {
+    std::scoped_lock<std::mutex> lock(mtx_files_);
+
+    files_.erase(file);
+}
+
+std::set<boost::filesystem::path> datastore_impl::get_files() {
+    std::scoped_lock<std::mutex> lock(mtx_files_);
+
+    return files_;
+}
+
+const std::set<boost::filesystem::path>& datastore_impl::files_for_tests() const noexcept {
+    return files_;
+}
+
+void datastore_impl::acquire_manifest_lock(boost::filesystem::path const& location) {
+    // acquire lock for manifest file
+    fd_for_flock_ = internal::manifest::acquire_lock(location);
+    if (fd_for_flock_ == -1) {
+        // Saved first: the following steps (building the string, writing the log) may change errno
+        int const lock_errno = errno;
+        if (lock_errno == EWOULDBLOCK) {
+            std::string err_msg = "another process is using the log directory: " + location.string();
+            LOG(FATAL) << "/:limestone:config:datastore " << err_msg;
+            throw limestone_exception(exception_type::initialization_failure, err_msg);
+        }
+        std::string err_msg = "failed to acquire lock for manifest in directory: " + location.string()
+            + ": " + std::strerror(lock_errno);  // NOLINT(concurrency-mt-unsafe)
+        LOG(FATAL) << "/:limestone:config:datastore " << err_msg;
+        throw limestone_io_exception(exception_type::initialization_failure, err_msg, lock_errno);
+    }
+}
+
+void datastore_impl::release_manifest_lock() noexcept {
+    if (fd_for_flock_ != -1) {
+        if (::close(fd_for_flock_) == -1) {
+            VLOG(log_error) << "Failed to close lock file descriptor: " << strerror(errno);
+        } else {
+            fd_for_flock_ = -1;
+        }
+    }
+}
+
+void datastore_impl::create_log_directory(boost::filesystem::path const& location) const {
+    boost::system::error_code error;
+    const bool result_mkdir = boost::filesystem::create_directory(location, error);
+    if (!result_mkdir || error) {
+        LOG_AND_THROW_IO_EXCEPTION("fail to create directory: " + location.string(), error);
+    }
+    // persist the name of the created directory. location.parent_path() is empty for a relative location of
+    // one element such as "data" and is the location itself for "data/", so the created directory is made
+    // canonical and its trailing separators are removed before taking the parent
+    boost::filesystem::path created = boost::filesystem::canonical(location, error);
+    if (error) {
+        LOG_AND_THROW_IO_EXCEPTION("fail to resolve the created directory: " + location.string(), error);
+    }
+    internal::remove_trailing_dir_separators(created);
+    if (file_ops().fsync_directory(created.parent_path()) != 0) {
+        LOG_AND_THROW_IO_EXCEPTION("fail to fsync the parent directory of " + created.string(), errno);
+    }
+}
+
+void datastore_impl::create_blob_directories(boost::filesystem::path const& location) {
+    boost::system::error_code error;
+    initialize_blob_file_resolver(location);
+    auto blob_root = blob_file_resolver().get_blob_root();
+    const bool blob_root_exists = boost::filesystem::exists(blob_root, error);
+    if (!blob_root_exists || error) {
+        const bool result_mkdir = boost::filesystem::create_directories(blob_root, error);
+        if (!result_mkdir || error) {
+            LOG_AND_THROW_IO_EXCEPTION("fail to create directory: " + blob_root.string(), error);
+        }
+        // persist the name of the created directory (blob_root is right under the location)
+        if (file_ops().fsync_directory(blob_root.parent_path()) != 0) {
+            LOG_AND_THROW_IO_EXCEPTION("fail to fsync the parent directory of " + blob_root.string(), errno);
+        }
+    }
+    // create the subdirectories for the BLOB files here and synchronize their parent once. Creating one when the
+    // first BLOB is registered or received lets another thread see it before its parent is synchronized, and
+    // return as if the name were persisted
+    bool subdirectory_created = false;
+    for (const boost::filesystem::path& subdirectory : blob_file_resolver().get_subdirectories()) {
+        if (boost::filesystem::exists(subdirectory, error)) {
+            continue;
+        }
+        if (!boost::filesystem::create_directory(subdirectory, error) || error) {
+            LOG_AND_THROW_IO_EXCEPTION("fail to create directory: " + subdirectory.string(), error);
+        }
+        subdirectory_created = true;
+    }
+    if (subdirectory_created && file_ops().fsync_directory(blob_root) != 0) {
+        LOG_AND_THROW_IO_EXCEPTION("fail to fsync the blob directory: " + blob_root.string(), errno);
+    }
 }
 
 void datastore_impl::initialize_blob_file_resolver(boost::filesystem::path const& location) {
