@@ -404,6 +404,59 @@ TEST_F(datastore_remote_recovery_test, fails_if_the_pull_of_a_control_file_fails
     EXPECT_THROW(start_datastore(), limestone_exception);
 }
 
+// If the listing of the source server lacks the locator file of the compacted WAL file registered in the catalog,
+// the startup fails. The background transfer has not been started
+TEST_F(datastore_remote_recovery_test, fails_if_the_source_lacks_a_file_registered_in_the_catalog) {
+    create_source_with(true, false);
+    boost::filesystem::remove(source_dir() / locator_file_of(compacted_file_in_source()));
+    use_remote_recovery_mode();
+
+    EXPECT_THROW(start_datastore(), limestone_exception);
+
+    EXPECT_FALSE(boost::filesystem::exists(log_dir() / "blob" / std::string(remote_recovery::blob_list_file_name)));
+}
+
+// If two or more compacted WAL files are registered in the catalog, the startup fails. The background transfer
+// has not been started
+TEST_F(datastore_remote_recovery_test, fails_if_the_catalog_has_multiple_compacted_files) {
+    create_source_with(true, false);
+    // add one more line of a compacted WAL file, with another name, to the catalog of the source server
+    std::string catalog_text = read_file(source_dir() / catalog_file);
+    std::string const key = "COMPACTED_FILE ";
+    std::size_t const line_begin = catalog_text.find(key);
+    ASSERT_NE(line_begin, std::string::npos) << catalog_text;
+    std::size_t const line_end = catalog_text.find('\n', line_begin);
+    ASSERT_NE(line_end, std::string::npos) << catalog_text;
+    std::string const line = catalog_text.substr(line_begin, line_end - line_begin);
+    std::string const added_line = key + "another_" + line.substr(key.size()) + "\n";
+    catalog_text.insert(line_begin, added_line);
+    {
+        std::ofstream out{(source_dir() / catalog_file).string(), std::ios::binary | std::ios::trunc};
+        out << catalog_text;
+    }
+    use_remote_recovery_mode();
+
+    EXPECT_THROW(start_datastore(), limestone_exception);
+
+    EXPECT_FALSE(boost::filesystem::exists(log_dir() / "blob" / std::string(remote_recovery::blob_list_file_name)));
+}
+
+// A file in the log directory of the source server whose name matches none of the kinds is not transferred. It
+// is not a failure
+TEST_F(datastore_remote_recovery_test, file_that_matches_none_of_the_kinds_is_not_transferred) {
+    boost::filesystem::path const unclassified_file{"unclassified_file"};
+    create_source();
+    { std::ofstream unclassified{(source_dir() / unclassified_file).string()}; }
+    use_remote_recovery_mode();
+
+    start_datastore();
+
+    EXPECT_TRUE(recovery().wait_until_finished());
+    EXPECT_FALSE(recovery().failure().has_value());
+    EXPECT_FALSE(boost::filesystem::exists(log_dir() / unclassified_file));
+    EXPECT_TRUE(boost::filesystem::exists(log_dir() / wal_file));
+}
+
 // If the format version of the source server does not match, it fails without migrating. The background transfer
 // has not been started
 TEST_F(datastore_remote_recovery_test, fails_if_the_format_version_does_not_match) {
@@ -571,6 +624,30 @@ TEST_F(datastore_remote_recovery_test, cursor_reads_the_compacted_file_being_tra
     EXPECT_TRUE(recovery().wait_until_finished());
 }
 
+// A cursor of a snapshot obtained by shared_snapshot() also waits for the compacted WAL file that has not
+// arrived, and reads all the entries after it arrives
+TEST_F(datastore_remote_recovery_test, cursor_of_a_shared_snapshot_reads_the_compacted_file_being_transferred) {
+    std::map<std::string, std::string> const expected = create_source_with(true, true);
+    boost::filesystem::path const compacted_file = compacted_file_in_source();
+    use_remote_recovery_mode();
+    control_.hold_pull(compacted_file);
+    start_datastore();
+
+    datastore_->ready();
+
+    ASSERT_TRUE(control_.wait_for_pull_start(compacted_file, wait_limit));
+    std::shared_ptr<limestone::api::snapshot> const snapshot = datastore_->shared_snapshot();
+    std::unique_ptr<limestone::api::cursor> const cursor = snapshot->get_cursor();
+    std::future<std::map<std::string, std::string>> read =
+        std::async(std::launch::async, [&cursor] { return read_all(*cursor); });
+    EXPECT_EQ(read.wait_for(wait_check_time), std::future_status::timeout);
+
+    control_.release_pull(compacted_file);
+    ASSERT_EQ(read.wait_for(wait_limit), std::future_status::ready);
+    EXPECT_EQ(read.get(), expected);
+    EXPECT_TRUE(recovery().wait_until_finished());
+}
+
 // A snapshot created after the pull has succeeded reads the compacted WAL file as a normal file
 TEST_F(datastore_remote_recovery_test, snapshot_after_the_transfer_reads_the_compacted_file_as_a_normal_file) {
     std::map<std::string, std::string> const expected = create_source_with(true, true);
@@ -669,6 +746,63 @@ TEST_F(datastore_remote_recovery_test, ready_fails_as_a_cancellation_if_the_tran
         std::string const message = e.what();
         EXPECT_NE(message.find("cancelled by a stop request"), std::string::npos) << message;
         EXPECT_EQ(message.find("corrupted"), std::string::npos) << message;
+    }
+}
+
+// If the transfer is cancelled while ready() is waiting for the pull of the locator file, ready() fails with an
+// exception that tells why the transfer was cancelled
+TEST_F(datastore_remote_recovery_test, ready_fails_if_the_transfer_is_cancelled_while_waiting_for_the_locator_file) {
+    create_source_with(true, true);
+    boost::filesystem::path const locator_file = locator_file_of(compacted_file_in_source());
+    use_remote_recovery_mode();
+    control_.hold_pull(locator_file);
+    start_datastore();
+    std::future<void> ready = std::async(std::launch::async, [this] { datastore_->ready(); });
+    ASSERT_TRUE(control_.wait_for_pull_start(locator_file, wait_limit));
+    // let the snapshot file be created, so that ready() is waiting for the locator file
+    ASSERT_TRUE(wait_for_snapshot_locator_file());
+    ASSERT_EQ(ready.wait_for(wait_check_time), std::future_status::timeout);
+
+    // stop() is called from the thread that called the constructor (this thread)
+    recovery().stop();
+
+    ASSERT_EQ(ready.wait_for(wait_limit), std::future_status::ready);
+    try {
+        ready.get();
+        FAIL() << "ready() did not throw";
+    } catch (limestone_exception const& e) {
+        std::string const message = e.what();
+        EXPECT_NE(message.find("cancelled by a stop request"), std::string::npos) << message;
+    }
+}
+
+// If the transfer is cancelled while ready() is waiting for the pull of the compacted WAL file, in the case where
+// the snapshot file becomes the primary file, ready() fails with an exception that tells why the transfer was
+// cancelled
+TEST_F(datastore_remote_recovery_test, ready_fails_if_the_transfer_is_cancelled_while_waiting_for_the_compacted_file) {
+    create_source_with(true, true);
+    boost::filesystem::path const compacted_file = compacted_file_in_source();
+    use_remote_recovery_mode();
+    control_.hold_pull(compacted_file);
+    start_datastore();
+    // make the locator file of the snapshot file have more records than that of the compacted WAL file
+    datastore_->get_impl()->set_locator_settings_for_test(limestone::internal::locator_settings{64, 1});
+    std::future<void> ready = std::async(std::launch::async, [this] { datastore_->ready(); });
+    ASSERT_TRUE(control_.wait_for_pull_start(compacted_file, wait_limit));
+    // let the snapshot file be created, so that ready() is waiting for the compacted WAL file
+    ASSERT_TRUE(wait_for_snapshot_locator_file());
+    ASSERT_EQ(ready.wait_for(wait_check_time), std::future_status::timeout);
+
+    // stop() is called from the thread that called the constructor (this thread)
+    recovery().stop();
+
+    ASSERT_EQ(ready.wait_for(wait_limit), std::future_status::ready);
+    try {
+        ready.get();
+        FAIL() << "ready() did not throw";
+    } catch (limestone_exception const& e) {
+        std::string const message = e.what();
+        EXPECT_NE(message.find("cancelled by a stop request"), std::string::npos) << message;
     }
 }
 

@@ -1070,6 +1070,16 @@ TEST_F(remote_recovery_test, non_standard_exception_in_a_pull_thread_is_recorded
     expect_failure(recovery, "pull", "", "unknown exception");
 }
 
+// The second call of start_blob_listing() aborts with a FATAL log.
+TEST_F(remote_recovery_test, start_blob_listing_twice_aborts) {
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
+    recovery.connect();
+    recovery.start_blob_listing();
+
+    EXPECT_DEATH(recovery.start_blob_listing(), "start_blob_listing\\(\\) is called twice");
+}
+
 // start_pulls() before start_blob_listing() aborts with a FATAL log.
 TEST_F(remote_recovery_test, start_pulls_before_start_blob_listing_aborts) {
     ::testing::FLAGS_gtest_death_test_style = "threadsafe";
