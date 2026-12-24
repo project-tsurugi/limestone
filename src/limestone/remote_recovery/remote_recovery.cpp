@@ -103,6 +103,15 @@ void remote_recovery::start_pulls(transfer_targets const& targets, std::uint64_t
     if (! blob_list_file_) {
         LOG_LP(FATAL) << "start_pulls() is called before start_blob_listing()";
     }
+    // check the second call before anything else. If it were checked later, the check of the second call of
+    // set_capacity() would write the FATAL log first
+    {
+        std::scoped_lock<std::mutex> const lock(mutex_);
+        if (pulls_started_) {
+            LOG_LP(FATAL) << "start_pulls() is called twice";
+        }
+        pulls_started_ = true;
+    }
     if (! blob_space_budget_.set_capacity(blob_capacity)) {
         std::string const cause = "the total size of the BLOB files (" + std::to_string(blob_space_budget_.total_size())
                 + " bytes) exceeds the capacity available for them (" + std::to_string(blob_capacity) + " bytes)";
@@ -114,10 +123,6 @@ void remote_recovery::start_pulls(transfer_targets const& targets, std::uint64_t
     bool no_compacted_files = false;
     {
         std::scoped_lock<std::mutex> const lock(mutex_);
-        if (pulls_started_) {
-            LOG_LP(FATAL) << "start_pulls() is called twice";
-        }
-        pulls_started_ = true;
         for (remote_file_entry const& entry : targets.wal_files) {
             pull_queue_.push_back({entry.path, file_kind::wal});
         }
