@@ -240,7 +240,7 @@ public:
 
     /**
      * @brief Returns what is needed to read the compacted WAL file as a file being transferred.
-     * @return it, if this is the remote recovery and the pull of the compacted WAL file has not succeeded yet;
+     * @return it, if this is the remote recovery and the state of the compacted WAL files is not written;
      *         nullopt otherwise
      */
     [[nodiscard]] std::optional<limestone::internal::compacted_file_transfer> get_compacted_file_transfer() const;

@@ -97,24 +97,6 @@ void write_epoch_to_file_internal(const std::string& file_path, epoch_id_type ep
 }
 
 /**
- * @brief Returns the greatest of the epochs recorded in the rotated epoch files (the durable epoch).
- * @param log_dir the log directory. The epoch file is also read if it exists
- * @return the durable epoch, or nullopt if there is no rotated epoch file or none of them has an entry
- * @throws limestone_exception if a file is broken
- * @throws limestone_io_exception if a file cannot be read
- */
-std::optional<epoch_id_type> durable_epoch_in_rotated_files(const boost::filesystem::path& log_dir) {
-    std::optional<epoch_id_type> greatest{};
-    for (const boost::filesystem::path& rotated_file : limestone::internal::filter_epoch_files(log_dir)) {
-        const std::optional<epoch_id_type> epoch = limestone::internal::last_durable_epoch(rotated_file);
-        if (epoch.has_value() && (!greatest.has_value() || greatest.value() < epoch.value())) {
-            greatest = epoch;
-        }
-    }
-    return greatest;
-}
-
-/**
  * @brief The mark of a running compaction. Ends the run of the compaction when it is destroyed.
  */
 class compaction_running_mark {
@@ -259,9 +241,6 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
         LOG(INFO) << "/:limestone:config:datastore setting log location = " << location_.string();
         // checked before the log directory is created, initialized or locked
         internal::remote_recovery_marker::verify_absent(location_, impl_->file_ops());
-        if (!remote_recovery) {
-            impl_->remove_stale_blob_list_file(location_);
-        }
         boost::system::error_code error;
         const bool result_check = boost::filesystem::exists(location_, error);
         boost::filesystem::path manifest_path = boost::filesystem::path(location_) / std::string(internal::manifest::file_name);
@@ -295,6 +274,8 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
         // not migrated
         if (!remote_recovery) {
             impl_->acquire_manifest_lock(location_);
+            // removed after the lock is acquired, so that a log directory another process is using is not modified
+            impl_->remove_stale_blob_list_file(location_);
 
             auto migration_info = internal::check_and_migrate_logdir_format(location_);
             impl_->set_migration_info(migration_info);
@@ -417,23 +398,9 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
 
         epoch_file_path_ = location_ / std::string(limestone::internal::epoch_file_name);
         tmp_epoch_file_path_ = location_ / std::string(limestone::internal::tmp_epoch_file_name);
-        if (remote_recovery) {
-            // if the source server had no epoch file but only rotated epoch files, create an epoch file with the
-            // durable epoch read from them. If none of them has an entry, the existing step below creates an
-            // empty epoch file
-            boost::system::error_code epoch_exists_error;
-            if (!boost::filesystem::exists(epoch_file_path_, epoch_exists_error)) {
-                const std::optional<epoch_id_type> rotated_epoch = durable_epoch_in_rotated_files(location_);
-                if (rotated_epoch.has_value()) {
-                    write_epoch_to_file_internal(epoch_file_path_.string(), rotated_epoch.value(),
-                                                 file_write_mode::overwrite);
-                    if (impl_->file_ops().fsync_directory(location_) != 0) {
-                        LOG_AND_THROW_IO_EXCEPTION("fail to fsync directory: " + location_.string(), errno);
-                    }
-                    impl_->file_registry().add(epoch_file_path_);
-                }
-            }
-        }
+        // in the remote recovery, if the source server had no epoch file but only rotated epoch files, an empty
+        // epoch file is created here as well. ready() reads the durable epoch from the rotated epoch files and
+        // writes it to the epoch file
         const bool result = boost::filesystem::exists(epoch_file_path_, error);
         if (!result || error) {
             FILE* strm = fopen(epoch_file_path_.c_str(), "a");  // NOLINT(*-owning-memory)
@@ -687,8 +654,8 @@ void datastore::ready() {
             LOG(INFO) << "Manifest migration requires WAL rotation.";
             dblog_scan ds(location_);
             ds.set_file_operations(impl_->file_ops());
-            // Apply the renames to files_. The input of a compaction and the targets of a backup are selected
-            // from files_
+            // Apply the renames to the registry of the files in the log directory. The input of a compaction and
+            // the targets of a backup are selected from the registry
             for (const dblog_scan::renamed_wal_file& renamed : ds.detach_wal_files()) {
                 impl_->file_registry().subtract(renamed.from);
                 impl_->file_registry().add(renamed.to);
@@ -741,7 +708,8 @@ void datastore::start_as_replica() {
         LOG(INFO) << "Manifest migration requires WAL rotation.";
         dblog_scan ds(location_);
         ds.set_file_operations(impl_->file_ops());
-        // Apply the renames to files_. The input of a compaction is selected from files_
+        // Apply the renames to the registry of the files in the log directory. The input of a compaction is
+        // selected from the registry
         for (const dblog_scan::renamed_wal_file& renamed : ds.detach_wal_files()) {
             impl_->file_registry().subtract(renamed.from);
             impl_->file_registry().add(renamed.to);
@@ -1066,7 +1034,7 @@ std::unique_ptr<backup_detail> datastore::begin_backup(backup_type btype) {  // 
         // LOG-0: all files are log file, so all files are selected in both standard/transaction mode.
         (void) btype;
 
-        // calculate files_ minus active-files
+        // calculate the files in the registry minus active-files
         std::set<boost::filesystem::path> inactive_files(result.get_rotation_end_files());
         inactive_files.erase(epoch_file_path_);
         for (const auto& lc : impl_->log_channels()) {
@@ -1765,7 +1733,8 @@ void datastore::run_online_compaction(limestone::internal::compaction_trigger tr
                               << "': " << remove_error.message();
                 continue;
             }
-            // A backup enumerates the files from files_, so drop the removed file from it
+            // A backup enumerates the files from the registry of the files in the log directory, so drop the
+            // removed file from it
             impl_->file_registry().subtract(detached_path);
             ++removed_count;
         }

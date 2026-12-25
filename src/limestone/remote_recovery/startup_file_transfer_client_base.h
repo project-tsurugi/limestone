@@ -101,6 +101,9 @@ public:
      * @brief Fetches one file.
      *
      * Success means that the whole file has been transferred and its fsync has completed.
+     * The destination file is written in place at the destination path, in order from the beginning. Its size
+     * is not extended ahead of the data: even during the transfer, the bytes up to the current size of the
+     * file hold their final contents.
      * The parent directories of the destination that do not exist are created. The parent directory is not
      * fsynced.
      * If more than max_concurrent_pulls() calls of pull() run at the same time, the excess

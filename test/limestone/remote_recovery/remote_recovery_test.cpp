@@ -481,7 +481,7 @@ TEST_F(remote_recovery_test, wait_for_locator_files_waits_until_the_locator_file
 
     std::future<bool> waited =
         std::async(std::launch::async, [&recovery] { return recovery.wait_for_locator_files(); });
-    ASSERT_TRUE(control_.wait_for_pull_start(locator, wait_limit));
+    EXPECT_TRUE(control_.wait_for_pull_start(locator, wait_limit));
     EXPECT_EQ(waited.wait_for(wait_check_time), std::future_status::timeout);
 
     control_.release_pull(locator);
@@ -504,7 +504,7 @@ TEST_F(remote_recovery_test, wait_for_compacted_files_waits_until_the_compacted_
 
     std::future<bool> waited =
         std::async(std::launch::async, [&recovery] { return recovery.wait_for_compacted_files(); });
-    ASSERT_TRUE(control_.wait_for_pull_start(compacted, wait_limit));
+    EXPECT_TRUE(control_.wait_for_pull_start(compacted, wait_limit));
     EXPECT_EQ(waited.wait_for(wait_check_time), std::future_status::timeout);
 
     control_.release_pull(compacted);
@@ -1076,6 +1076,9 @@ TEST_F(remote_recovery_test, start_blob_listing_twice_aborts) {
     remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
     recovery.connect();
     recovery.start_blob_listing();
+    // stop the background threads before the child process starts. The child process removes the same
+    // directory in SetUp(), and the removal can fail while the background threads are writing to it
+    recovery.stop();
 
     EXPECT_DEATH(recovery.start_blob_listing(), "start_blob_listing\\(\\) is called twice");
 }
@@ -1088,6 +1091,9 @@ TEST_F(remote_recovery_test, start_pulls_twice_aborts) {
     recovery.connect();
     recovery.start_blob_listing();
     recovery.start_pulls(all_targets(), large_capacity);
+    // stop the background threads before the child process starts. The child process removes the same
+    // directory in SetUp(), and the removal can fail while the background threads are writing to it
+    recovery.stop();
 
     EXPECT_DEATH(recovery.start_pulls(all_targets(), large_capacity), "start_pulls\\(\\) is called twice");
 }

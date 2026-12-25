@@ -18,6 +18,8 @@
 #include <exception>
 #include <utility>
 
+#include <pthread.h>
+
 #include <limestone_exception_helper.h>
 
 namespace limestone::internal {
@@ -157,6 +159,11 @@ void remote_recovery::start_pulls(transfer_targets const& targets, std::uint64_t
 }
 
 void remote_recovery::stop() {
+    // stop() may run on a thread other than the one that runs connect(), list_root_files(), pull_control_files(),
+    // start_blob_listing() and start_pulls(). It sees the changes these functions made because stop() takes
+    // mutex_ first, and each of these functions takes and releases mutex_ after its writes outside the lock.
+    // Keep this when changing these functions
+    //
     // the cancellation (which includes the disconnection) is done after releasing mutex_. So whether to cancel is
     // decided inside the lock and carried out in a local variable
     bool cancel = false;
@@ -228,6 +235,7 @@ std::shared_ptr<std::atomic<file_write_state>> remote_recovery::compacted_file_s
 }
 
 void remote_recovery::run_listing_thread() noexcept {
+    pthread_setname_np(pthread_self(), "lstone_rr_list");
     // let no exception out of the thread. A failure is told to the other threads and the readers as the
     // cancellation of the transfer
     try {
@@ -243,6 +251,7 @@ void remote_recovery::run_listing_thread() noexcept {
 }
 
 void remote_recovery::run_pull_thread() noexcept {
+    pthread_setname_np(pthread_self(), "lstone_rr_pull");
     // let no exception out of the thread. A failure is told to the other threads and the readers as the
     // cancellation of the transfer
     try {

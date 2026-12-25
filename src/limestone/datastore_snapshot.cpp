@@ -353,7 +353,8 @@ blob_id_type datastore::create_snapshot_and_get_max_blob_id() {
     // remove_entries are needed for the cursor to hide the old values in the compacted WAL file. They are not written
     // if there is no compacted WAL file
     const bool should_write_remove_entry = !compaction_catalog_->get_compacted_files().empty();
-    // The locator file of the snapshot file (data/snapshot.loc). Like the snapshot file, it is not passed to add_file
+    // The locator file of the snapshot file (data/snapshot.loc). Like the snapshot file, it is not registered in the
+    // registry of the files in the log directory
     boost::filesystem::path snapshot_locator_file = locator_format::locator_file_path(snapshot_file);
     sort_output_writer output(snapshot_file, "snapshot file",
                               {log_entry::write_version_handling::keep, should_write_remove_entry, false},

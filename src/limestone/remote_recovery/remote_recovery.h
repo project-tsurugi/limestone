@@ -64,8 +64,10 @@ struct transfer_failure {
  * files. The pull threads pull the WAL files and the carry file, the locator files, the compacted WAL files and
  * the BLOB files, in this order. Within a kind, the files are pulled in the given order.
  * If any operation fails, the rest of the transfer is cancelled, and the first failure is recorded (failure()).
- * connect(), list_root_files(), pull_control_files(), start_blob_listing(), start_pulls() and stop() must be called
- * from one and the same thread. The other functions can be called from any thread.
+ * connect(), list_root_files(), pull_control_files(), start_blob_listing() and start_pulls() must be called from
+ * one and the same thread. stop() can be called from any thread, but must not be called concurrently with these
+ * five functions. This class guarantees that stop() called from another thread sees the changes these functions
+ * made (the caller needs no synchronization for that). The other functions can be called from any thread.
  */
 class remote_recovery {
 public:

@@ -1215,7 +1215,7 @@ void datastore_impl::remove_stale_blob_list_file(boost::filesystem::path const& 
     const boost::filesystem::path blob_root = limestone::internal::blob_file_resolver(location).get_blob_root();
     const boost::filesystem::path list_file =
         blob_root / std::string(limestone::internal::remote_recovery::blob_list_file_name);
-    boost::system::error_code error;
+    boost::system::error_code error{};
     const bool removed = boost::filesystem::remove(list_file, error);
     if (error) {
         LOG_AND_THROW_IO_EXCEPTION("fail to remove the list file of the BLOB files: " + list_file.string(), error);
@@ -1229,7 +1229,7 @@ std::vector<limestone::internal::remote_file_entry> datastore_impl::begin_remote
     boost::filesystem::path const& location) {
     // verify that the log directory does not exist or is empty. The existing files are neither overwritten nor
     // mixed with the transferred files
-    boost::system::error_code error;
+    boost::system::error_code error{};
     const bool location_exists = boost::filesystem::exists(location, error);
     if (error && error != boost::system::errc::no_such_file_or_directory) {
         LOG_AND_THROW_IO_EXCEPTION("fail to check the existence of the log directory: " + location.string(), error);
@@ -1312,7 +1312,7 @@ void datastore_impl::start_remote_transfers(
     }
 
     // the free space is measured only once, at this point where the files to transfer are determined
-    boost::system::error_code error;
+    boost::system::error_code error{};
     const boost::filesystem::space_info space = boost::filesystem::space(location, error);
     if (error) {
         LOG_AND_THROW_IO_EXCEPTION("fail to get the free space of the log directory: " + location.string(), error);
@@ -1346,7 +1346,7 @@ void datastore_impl::wait_for_files_required_by_cursors(boost::filesystem::path 
     const boost::filesystem::path snapshot_file =
         location / std::string(limestone::api::snapshot::subdirectory_name_)
         / std::string(limestone::api::snapshot::file_name_);
-    boost::system::error_code error;
+    boost::system::error_code error{};
     const boost::uintmax_t snapshot_size = boost::filesystem::file_size(snapshot_file, error);
     if (error) {
         LOG_AND_THROW_IO_EXCEPTION("cannot get the size of the file: " + snapshot_file.string(), error);

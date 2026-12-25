@@ -484,9 +484,9 @@ TEST_F(datastore_remote_recovery_test, fails_if_the_format_version_does_not_matc
     EXPECT_FALSE(boost::filesystem::exists(log_dir() / "blob" / std::string(remote_recovery::blob_list_file_name)));
 }
 
-// If the source server has no epoch file but only rotated epoch files, an epoch file with the durable epoch read
-// from them is created
-TEST_F(datastore_remote_recovery_test, creates_the_epoch_file_from_the_rotated_epoch_files) {
+// If the source server has no epoch file but only rotated epoch files, the epoch file after ready() holds the
+// durable epoch read from them
+TEST_F(datastore_remote_recovery_test, ready_writes_the_durable_epoch_of_the_rotated_epoch_files_to_the_epoch_file) {
     create_source(true);
     use_remote_recovery_mode();
     std::optional<limestone::api::epoch_id_type> source_epoch{};
@@ -500,6 +500,7 @@ TEST_F(datastore_remote_recovery_test, creates_the_epoch_file_from_the_rotated_e
     ASSERT_FALSE(boost::filesystem::exists(source_dir() / epoch_file));
 
     start_datastore();
+    datastore_->ready();
 
     ASSERT_TRUE(boost::filesystem::exists(log_dir() / epoch_file));
     EXPECT_EQ(limestone::internal::last_durable_epoch(log_dir() / epoch_file), source_epoch);
@@ -669,9 +670,9 @@ TEST_F(datastore_remote_recovery_test, ready_waits_for_the_locator_file) {
     start_datastore();
 
     std::future<void> ready = std::async(std::launch::async, [this] { datastore_->ready(); });
-    ASSERT_TRUE(control_.wait_for_pull_start(locator_file, wait_limit));
+    EXPECT_TRUE(control_.wait_for_pull_start(locator_file, wait_limit));
     // check that ready() does not return even after the snapshot file has been created
-    ASSERT_TRUE(wait_for_snapshot_locator_file());
+    EXPECT_TRUE(wait_for_snapshot_locator_file());
     EXPECT_EQ(ready.wait_for(wait_check_time), std::future_status::timeout);
 
     control_.release_pull(locator_file);
@@ -693,9 +694,9 @@ TEST_F(datastore_remote_recovery_test, ready_waits_for_the_compacted_file_if_the
     datastore_->get_impl()->set_locator_settings_for_test(limestone::internal::locator_settings{64, 1});
 
     std::future<void> ready = std::async(std::launch::async, [this] { datastore_->ready(); });
-    ASSERT_TRUE(control_.wait_for_pull_start(compacted_file, wait_limit));
+    EXPECT_TRUE(control_.wait_for_pull_start(compacted_file, wait_limit));
     // check that ready() does not return even after the snapshot file has been created
-    ASSERT_TRUE(wait_for_snapshot_locator_file());
+    EXPECT_TRUE(wait_for_snapshot_locator_file());
     EXPECT_EQ(ready.wait_for(wait_check_time), std::future_status::timeout);
 
     control_.release_pull(compacted_file);
@@ -732,10 +733,9 @@ TEST_F(datastore_remote_recovery_test, ready_fails_as_a_cancellation_if_the_tran
     control_.hold_pull(wal_file);
     start_datastore();
     std::future<void> ready = std::async(std::launch::async, [this] { datastore_->ready(); });
-    ASSERT_TRUE(control_.wait_for_pull_start(wal_file, wait_limit));
+    EXPECT_TRUE(control_.wait_for_pull_start(wal_file, wait_limit));
     ASSERT_EQ(ready.wait_for(wait_check_time), std::future_status::timeout);
 
-    // stop() is called from the thread that called the constructor (this thread)
     recovery().stop();
 
     ASSERT_EQ(ready.wait_for(wait_limit), std::future_status::ready);
@@ -758,12 +758,11 @@ TEST_F(datastore_remote_recovery_test, ready_fails_if_the_transfer_is_cancelled_
     control_.hold_pull(locator_file);
     start_datastore();
     std::future<void> ready = std::async(std::launch::async, [this] { datastore_->ready(); });
-    ASSERT_TRUE(control_.wait_for_pull_start(locator_file, wait_limit));
+    EXPECT_TRUE(control_.wait_for_pull_start(locator_file, wait_limit));
     // let the snapshot file be created, so that ready() is waiting for the locator file
-    ASSERT_TRUE(wait_for_snapshot_locator_file());
+    EXPECT_TRUE(wait_for_snapshot_locator_file());
     ASSERT_EQ(ready.wait_for(wait_check_time), std::future_status::timeout);
 
-    // stop() is called from the thread that called the constructor (this thread)
     recovery().stop();
 
     ASSERT_EQ(ready.wait_for(wait_limit), std::future_status::ready);
@@ -788,12 +787,11 @@ TEST_F(datastore_remote_recovery_test, ready_fails_if_the_transfer_is_cancelled_
     // make the locator file of the snapshot file have more records than that of the compacted WAL file
     datastore_->get_impl()->set_locator_settings_for_test(limestone::internal::locator_settings{64, 1});
     std::future<void> ready = std::async(std::launch::async, [this] { datastore_->ready(); });
-    ASSERT_TRUE(control_.wait_for_pull_start(compacted_file, wait_limit));
+    EXPECT_TRUE(control_.wait_for_pull_start(compacted_file, wait_limit));
     // let the snapshot file be created, so that ready() is waiting for the compacted WAL file
-    ASSERT_TRUE(wait_for_snapshot_locator_file());
+    EXPECT_TRUE(wait_for_snapshot_locator_file());
     ASSERT_EQ(ready.wait_for(wait_check_time), std::future_status::timeout);
 
-    // stop() is called from the thread that called the constructor (this thread)
     recovery().stop();
 
     ASSERT_EQ(ready.wait_for(wait_limit), std::future_status::ready);
