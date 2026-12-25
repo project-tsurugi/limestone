@@ -40,6 +40,8 @@ class log_channel_impl;
 /**
  * @brief log_channel interface to output logs
  * @details this object is not thread-safe, assuming each thread uses its own log_channel
+ * @attention a log_channel of a datastore that was started with the remote recovery must not be used until
+ * datastore::wait_for_transfer_completion() returns.
  */
 class log_channel {
 
@@ -65,6 +67,8 @@ public:
      * @note datastore::switch_epoch() and this function can be called simultaneously.
      * If these functions are invoked at the same time, the result will be as if one of them was called first,
      * but it is indeterminate which one will take precedence.
+     * @attention if the datastore was started with the remote recovery, this function must not be called until
+     * datastore::wait_for_transfer_completion() returns.
      */
     void begin_session();
 
