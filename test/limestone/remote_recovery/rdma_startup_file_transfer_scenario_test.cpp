@@ -26,6 +26,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -36,14 +37,24 @@
 #include <boost/filesystem.hpp>
 #include <gtest/gtest.h>
 
+#include <limestone/api/configuration.h>
+#include <limestone/api/cursor.h>
+#include <limestone/api/datastore.h>
+#include <limestone/api/log_channel.h>
+#include <limestone/api/snapshot.h>
+
+#include <locator/locator_format.h>
 #include <manifest.h>
 #include <remote_recovery/log_sender.h>
 #include <remote_recovery/log_sender_settings.h>
 #include <remote_recovery/rdma_startup_file_transfer_client.h>
+#include <remote_recovery/remote_recovery_marker.h>
 #include <remote_recovery/startup_file_transfer_client_base.h>
 #include <remote_recovery/startup_file_transfer_settings.h>
 
 #include "limestone/replication/rdma_daemon_process.h"
+#include "test_log_transfer_environment.h"
+#include "test_root.h"
 
 namespace limestone::testing {
 
@@ -77,6 +88,10 @@ protected:
     // The time to wait for the exit, longer than the interval at which tglogsender checks the disconnection
     // (1 second)
     static constexpr std::chrono::milliseconds sender_exit_timeout{10000};
+    // The size of the file that pull_writes_the_file_in_order_without_extending_it_first transfers
+    static constexpr std::size_t pull_in_order_file_size = 64U * 1024U * 1024U + 123U;
+    // The BLOB file that create_source_log_directory() places
+    static constexpr const char* source_blob_file = "blob/dir_00/0000000000000001.blob";
 
     static void SetUpTestSuite() {
         boost::filesystem::remove_all(base_location);
@@ -107,6 +122,7 @@ protected:
         client_.reset();
         sender_.reset();
         holding_peer_.reset();
+        limestone::testing::enable_exception_throwing = false;
         boost::filesystem::remove_all(work_dir());
     }
 
@@ -153,6 +169,22 @@ protected:
         return std::string{std::istreambuf_iterator<char>{stream}, std::istreambuf_iterator<char>{}};
     }
 
+    // Reads the part of the file that has arrived at the time of the call (up to its size at that time). Returns
+    // an empty string if the file does not exist. It reads in one call of read(), to read a large file repeatedly
+    // in the middle of the transfer
+    static std::string read_arrived_part(boost::filesystem::path const& path) {
+        std::ifstream stream{path.string(), std::ios::binary | std::ios::ate};
+        if (! stream) {
+            return {};
+        }
+        std::streamsize const size = stream.tellg();
+        std::string content(static_cast<std::size_t>(size), '\0');
+        stream.seekg(0);
+        stream.read(content.data(), size);
+        content.resize(static_cast<std::size_t>(stream.gcount()));
+        return content;
+    }
+
     // Builds a string of size bytes whose content varies by the position. seed varies the content per file
     static std::string patterned_content(std::size_t size, std::size_t seed) {
         std::string content(size, '\0');
@@ -160,6 +192,66 @@ protected:
             content[i] = static_cast<char>('a' + ((i * 7 + seed) % 26));
         }
         return content;
+    }
+
+    // Creates the log directory of the source by a normal startup. It has a compacted WAL file and its locator
+    // file, a WAL file and a BLOB file. Returns the entries written
+    static std::map<std::string, std::string> create_source_log_directory() {
+        constexpr int entries_per_session = 100;
+        std::map<std::string, std::string> entries{};
+        limestone::api::configuration conf{};
+        conf.set_data_location(source_dir().string());
+        limestone::api::datastore_test source{conf};
+        limestone::api::log_channel& channel = source.create_channel();
+        source.ready();
+        limestone::api::epoch_id_type epoch = 1;
+        source.switch_epoch(epoch);
+        for (std::string const prefix : {"c", "w"}) {
+            channel.begin_session();
+            for (int i = 0; i < entries_per_session; ++i) {
+                std::string const key = prefix + "_key_" + std::to_string(1000 + i);
+                std::string const value = prefix + "_value_" + std::to_string(i);
+                channel.add_entry(1, key, value, {epoch, static_cast<std::uint64_t>(i)});
+                entries[key] = value;
+            }
+            channel.end_session();
+            ++epoch;
+            source.switch_epoch(epoch);
+            if (prefix == "c") {
+                // perform a compaction after the first session. The compaction waits for the epoch to advance
+                // inside the rotation of the log files. The epoch is advanced after the rotation is told to
+                // have started waiting
+                std::promise<void> rotation_waiting{};
+                std::atomic<bool> notified{false};
+                source.on_rotate_log_files_callback = [&rotation_waiting, &notified] {
+                    if (! notified.exchange(true)) {
+                        rotation_waiting.set_value();
+                    }
+                };
+                std::future<void> compaction =
+                    std::async(std::launch::async, [&source] { source.compact_with_online(); });
+                rotation_waiting.get_future().wait();
+                ++epoch;
+                source.switch_epoch(epoch);
+                compaction.get();
+                source.on_rotate_log_files_callback = nullptr;
+                source.wait_for_blob_file_garbace_collector();
+            }
+        }
+        source.shutdown();
+        write_source_file(source_blob_file, "blob");
+        return entries;
+    }
+
+    // Returns the set of the regular files under dir. The paths are relative to dir
+    static std::set<boost::filesystem::path> files_under(boost::filesystem::path const& dir) {
+        std::set<boost::filesystem::path> files{};
+        for (boost::filesystem::recursive_directory_iterator it{dir}, end{}; it != end; ++it) {
+            if (boost::filesystem::is_regular_file(it->path())) {
+                files.insert(boost::filesystem::relative(it->path(), dir));
+            }
+        }
+        return files;
     }
 
     // Starts the two handshake daemons: the accepting side (for tglogsender) and the connecting side (for this
@@ -632,6 +724,110 @@ TEST_F(rdma_startup_file_transfer_scenario_test, disconnect_fails_a_pull_in_prog
         << pulled.error_message;
 
     EXPECT_TRUE(holding_peer_->wait_exit(sender_exit_timeout)) << "the holding peer did not exit";
+}
+
+// pull writes the destination file in order from the beginning, and does not extend it first. The test reads the
+// destination file repeatedly during the transfer, and checks that all of what was read is the same as the head
+// of the source file of the same length (if the implementation extended the file first, or did not write in
+// order, the part not written yet would be read as zeros and would not match). It also checks that the file was
+// observed in the middle of the transfer at least once.
+TEST_F(rdma_startup_file_transfer_scenario_test, pull_writes_the_file_in_order_without_extending_it_first) {
+    std::string const content = patterned_content(pull_in_order_file_size, 3);
+    write_source_file("large", content);
+    ASSERT_NO_FATAL_FAILURE(start_and_connect());
+
+    std::future<operation_result> pulling =
+        std::async(std::launch::async, [this]() { return client_->pull("large", "large"); });
+    std::size_t observations_in_progress = 0;
+    bool every_observation_matched = true;
+    while (every_observation_matched && pulling.wait_for(std::chrono::milliseconds{0}) == std::future_status::timeout) {
+        std::string const arrived = read_arrived_part(destination_dir() / "large");
+        if (arrived.size() > content.size() || content.compare(0, arrived.size(), arrived) != 0) {
+            every_observation_matched = false;
+            ADD_FAILURE() << "the destination file does not match the head of the source file: read "
+                          << arrived.size() << " bytes of " << content.size();
+        }
+        if (! arrived.empty() && arrived.size() < content.size()) {
+            ++observations_in_progress;
+        }
+    }
+
+    operation_result const pulled = pulling.get();
+    EXPECT_TRUE(pulled.success) << pulled.error_message;
+    EXPECT_TRUE(read_arrived_part(destination_dir() / "large") == content);
+    EXPECT_GT(observations_in_progress, 0U) << "the destination file was never observed in the middle of the pull";
+
+    ASSERT_NO_FATAL_FAILURE(disconnect_and_expect_sender_exit(1));
+}
+
+// A datastore starts with the remote recovery from tglogsender. The flow from the constructor to
+// wait_for_transfer_completion() runs on the rdma mode implementation. The entries read with a cursor are the
+// same as those written to the source. After the completion, the log directory has only the files transferred
+// from the source, and the snapshot file and its locator file, and has no marker file. tglogsender exits with 0
+// when the processing of the completion disconnects.
+TEST_F(rdma_startup_file_transfer_scenario_test, datastore_starts_with_the_remote_recovery_from_tglogsender) {
+    // receive a failure of the startup as an exception instead of the termination of the process
+    limestone::testing::enable_exception_throwing = true;
+    std::map<std::string, std::string> const expected = create_source_log_directory();
+    ASSERT_NO_FATAL_FAILURE(start_sender());
+    test_log_transfer_environment environment{};
+    environment.log_transfer_mode = "remote-recovery-rdma";
+    environment.rdma_handshake_socket = client_socket_path();
+    environment.rdma_service_id = std::to_string(service_id_);
+    limestone::api::configuration conf{};
+    conf.set_data_location(destination_dir().string());
+
+    limestone::api::datastore_test datastore{conf};
+    datastore.ready();
+    std::map<std::string, std::string> entries{};
+    {
+        std::unique_ptr<limestone::api::snapshot> const snapshot = datastore.get_snapshot();
+        std::unique_ptr<limestone::api::cursor> const cursor = snapshot->get_cursor();
+        while (cursor->next()) {
+            std::string key{};
+            std::string value{};
+            cursor->key(key);
+            cursor->value(value);
+            entries[key] = value;
+        }
+    }
+    datastore.wait_for_transfer_completion();
+
+    EXPECT_EQ(entries, expected);
+    EXPECT_EQ(entries.size(), 200U);
+    boost::filesystem::path const epoch_file{"epoch"};
+    boost::filesystem::path const snapshot_file =
+        boost::filesystem::path{std::string(limestone::api::snapshot::subdirectory_name_)}
+        / std::string(limestone::api::snapshot::file_name_);
+    boost::filesystem::path compacted_file{};
+    for (boost::filesystem::path const& file : files_under(source_dir())) {
+        std::string const name = file.string();
+        if (name.find("compacted") != std::string::npos && name.find(".loc") == std::string::npos) {
+            compacted_file = file;
+        }
+    }
+    ASSERT_FALSE(compacted_file.empty()) << "no compacted WAL file in the log directory of the source";
+    std::set<boost::filesystem::path> const transferred{
+        "limestone-manifest.json", "compaction_catalog", "compaction_catalog.back", epoch_file, "pwal_0000",
+        compacted_file, limestone::internal::locator_format::locator_file_path(compacted_file), source_blob_file};
+    std::set<boost::filesystem::path> files_expected = transferred;
+    files_expected.insert(snapshot_file);
+    files_expected.insert(limestone::internal::locator_format::locator_file_path(snapshot_file));
+    EXPECT_EQ(files_under(destination_dir()), files_expected);
+    for (boost::filesystem::path const& file : transferred) {
+        if (file == epoch_file) {
+            // it does not match that of the source, because ready() appends the durable epoch to it
+            continue;
+        }
+        EXPECT_TRUE(read_file(destination_dir() / file) == read_file(source_dir() / file)) << file.string();
+    }
+    EXPECT_FALSE(boost::filesystem::exists(
+        limestone::internal::remote_recovery_marker::path_in(destination_dir())));
+    ASSERT_TRUE(sender_->wait_exit(sender_exit_timeout)) << "tglogsender did not exit after the completion";
+    ASSERT_TRUE(sender_->exit_code().has_value());
+    EXPECT_EQ(*sender_->exit_code(), 0);
+
+    datastore.shutdown();
 }
 
 // Even if the starting server terminates abnormally without disconnecting, log_sender::run() detects by
