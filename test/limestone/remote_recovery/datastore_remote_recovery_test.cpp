@@ -155,6 +155,12 @@ protected:
         return boost::filesystem::path{base_location} / "log";
     }
 
+    // The place for a copy of the log directory of the source server. It is used for the comparison with a
+    // normal startup
+    static boost::filesystem::path normal_dir() {
+        return boost::filesystem::path{base_location} / "normal";
+    }
+
     static limestone::api::configuration configuration_of(boost::filesystem::path const& location) {
         limestone::api::configuration conf{};
         conf.set_data_location(location.string());
@@ -319,8 +325,86 @@ protected:
         log_transfer_environment_.rdma_service_id = "100";
     }
 
+    // Sets the mode back to a normal startup
+    void use_normal_mode() {
+        log_transfer_environment_.log_transfer_mode.reset();
+        log_transfer_environment_.rdma_handshake_socket.reset();
+        log_transfer_environment_.rdma_service_id.reset();
+    }
+
     void start_datastore() {
         datastore_ = std::make_unique<limestone::api::datastore_test>(configuration_of(log_dir()));
+    }
+
+    // Copies the log directory of the source server to normal_dir(), starts it by a normal startup and shuts it
+    // down. It returns the value of last_epoch(). Call it before setting the mode of the remote recovery
+    static limestone::api::epoch_id_type start_a_copy_of_the_source_normally() {
+        boost::filesystem::create_directories(normal_dir());
+        for (boost::filesystem::recursive_directory_iterator it{source_dir()}, end{}; it != end; ++it) {
+            boost::filesystem::path const destination =
+                normal_dir() / boost::filesystem::relative(it->path(), source_dir());
+            if (boost::filesystem::is_directory(it->path())) {
+                boost::filesystem::create_directories(destination);
+            } else {
+                boost::filesystem::copy_file(it->path(), destination);
+            }
+        }
+        limestone::api::datastore_test normal{configuration_of(normal_dir())};
+        normal.ready();
+        limestone::api::epoch_id_type const epoch = normal.last_epoch();
+        normal.shutdown();
+        return epoch;
+    }
+
+    // Returns the set of the regular files under dir. The paths are relative to dir
+    static std::set<boost::filesystem::path> files_under(boost::filesystem::path const& dir) {
+        std::set<boost::filesystem::path> files{};
+        for (boost::filesystem::recursive_directory_iterator it{dir}, end{}; it != end; ++it) {
+            if (boost::filesystem::is_regular_file(it->path())) {
+                files.insert(boost::filesystem::relative(it->path(), dir));
+            }
+        }
+        return files;
+    }
+
+    static boost::filesystem::path snapshot_file() {
+        return boost::filesystem::path{std::string(limestone::api::snapshot::subdirectory_name_)}
+            / std::string(limestone::api::snapshot::file_name_);
+    }
+
+    // Performs a normal startup and the remote recovery from the same log directory of the source server, and
+    // checks that the snapshot files and their locator files are identical byte for byte. Call it after creating
+    // the log directory of the source server
+    void expect_the_same_snapshot_file_as_a_normal_startup() {
+        start_a_copy_of_the_source_normally();
+        use_remote_recovery_mode();
+        start_datastore();
+        datastore_->ready();
+        datastore_->wait_for_transfer_completion();
+        datastore_->shutdown();
+
+        for (boost::filesystem::path const& file : {snapshot_file(), locator_file_of(snapshot_file())}) {
+            ASSERT_TRUE(boost::filesystem::exists(normal_dir() / file)) << file.string();
+            ASSERT_TRUE(boost::filesystem::exists(log_dir() / file)) << file.string();
+            EXPECT_TRUE(read_file(log_dir() / file) == read_file(normal_dir() / file)) << file.string();
+        }
+    }
+
+    // Makes the remote recovery fail by a failure of the pull of a BLOB file, and destroys the datastore. The
+    // marker file and the files transferred before the failure remain in the log directory
+    void fail_a_remote_recovery() {
+        create_source();
+        use_remote_recovery_mode();
+        control_.hold_pull(blob_file);
+        control_.fail_pull(blob_file, "injected pull failure");
+        start_datastore();
+        datastore_->ready();
+        ASSERT_TRUE(control_.wait_for_pull_start(blob_file, wait_limit));
+        control_.release_pull(blob_file);
+        EXPECT_THROW(datastore_->wait_for_transfer_completion(), limestone_exception);
+        datastore_->shutdown();
+        datastore_ = nullptr;
+        ASSERT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
     }
 
     // Starts with the specified setting of the BLOB file GC
@@ -504,6 +588,7 @@ TEST_F(datastore_remote_recovery_test, fails_if_the_source_has_the_marker_file) 
     EXPECT_THROW(start_datastore(), limestone_exception);
 
     EXPECT_TRUE(control_.completed_pulls().empty());
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
 }
 
 // A failure of the pull of a control file is a failure of the startup
@@ -513,6 +598,7 @@ TEST_F(datastore_remote_recovery_test, fails_if_the_pull_of_a_control_file_fails
     control_.fail_pull(catalog_file, "injected pull failure");
 
     EXPECT_THROW(start_datastore(), limestone_exception);
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
 }
 
 // If the listing of the source server lacks the locator file of the compacted WAL file registered in the catalog,
@@ -525,6 +611,7 @@ TEST_F(datastore_remote_recovery_test, fails_if_the_source_lacks_a_file_register
     EXPECT_THROW(start_datastore(), limestone_exception);
 
     EXPECT_FALSE(boost::filesystem::exists(log_dir() / "blob" / std::string(remote_recovery::blob_list_file_name)));
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
 }
 
 // If two or more compacted WAL files are registered in the catalog, the startup fails. The background transfer
@@ -550,6 +637,7 @@ TEST_F(datastore_remote_recovery_test, fails_if_the_catalog_has_multiple_compact
     EXPECT_THROW(start_datastore(), limestone_exception);
 
     EXPECT_FALSE(boost::filesystem::exists(log_dir() / "blob" / std::string(remote_recovery::blob_list_file_name)));
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
 }
 
 // A file in the log directory of the source server whose name matches none of the kinds is not transferred. It
@@ -593,6 +681,7 @@ TEST_F(datastore_remote_recovery_test, fails_if_the_format_version_does_not_matc
     EXPECT_EQ(read_file(log_dir() / manifest_file), manifest_text);
     EXPECT_FALSE(boost::filesystem::exists(log_dir() / wal_file));
     EXPECT_FALSE(boost::filesystem::exists(log_dir() / "blob" / std::string(remote_recovery::blob_list_file_name)));
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
 }
 
 // If the source server has no epoch file but only rotated epoch files, the epoch file after ready() holds the
@@ -834,6 +923,7 @@ TEST_F(datastore_remote_recovery_test, ready_fails_with_the_cause_if_the_pull_of
         EXPECT_NE(message.find(wal_file.string()), std::string::npos) << message;
         EXPECT_EQ(message.find("corrupted"), std::string::npos) << message;
     }
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
 }
 
 // If a stop request cancels the transfer while ready() is waiting for a WAL file, ready() fails with an exception
@@ -858,6 +948,7 @@ TEST_F(datastore_remote_recovery_test, ready_fails_as_a_cancellation_if_the_tran
         EXPECT_NE(message.find("cancelled by a stop request"), std::string::npos) << message;
         EXPECT_EQ(message.find("corrupted"), std::string::npos) << message;
     }
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
 }
 
 // If the transfer is cancelled while ready() is waiting for the pull of the locator file, ready() fails with an
@@ -884,6 +975,7 @@ TEST_F(datastore_remote_recovery_test, ready_fails_if_the_transfer_is_cancelled_
         std::string const message = e.what();
         EXPECT_NE(message.find("cancelled by a stop request"), std::string::npos) << message;
     }
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
 }
 
 // If the transfer is cancelled while ready() is waiting for the pull of the compacted WAL file, in the case where
@@ -913,6 +1005,7 @@ TEST_F(datastore_remote_recovery_test, ready_fails_if_the_transfer_is_cancelled_
         std::string const message = e.what();
         EXPECT_NE(message.find("cancelled by a stop request"), std::string::npos) << message;
     }
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
 }
 
 // If the pull of the locator file fails, ready() fails with an exception that has the first failure
@@ -931,6 +1024,7 @@ TEST_F(datastore_remote_recovery_test, ready_fails_with_the_cause_if_the_pull_of
         EXPECT_NE(message.find("injected pull failure"), std::string::npos) << message;
         EXPECT_NE(message.find(locator_file.string()), std::string::npos) << message;
     }
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
 }
 
 // A cursor waiting for the compacted WAL file that has not arrived throws when the transfer is cancelled
@@ -950,6 +1044,7 @@ TEST_F(datastore_remote_recovery_test, cursor_waiting_for_the_compacted_file_thr
 
     ASSERT_EQ(read.wait_for(wait_limit), std::future_status::ready);
     EXPECT_THROW(read.get(), limestone_exception);
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
 }
 
 // Even if the upper layer does not call wait_for_transfer_completion(), the completion is processed when the
@@ -1144,6 +1239,7 @@ TEST_F(datastore_remote_recovery_test, wait_for_transfer_completion_fails_after_
         std::string const message = e.what();
         EXPECT_NE(message.find("stopped before it completed"), std::string::npos) << message;
     }
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
 }
 
 // When the snapshot and the cursors are destroyed first and the transfer completes later, the compaction worker
@@ -1232,6 +1328,7 @@ TEST_F(datastore_remote_recovery_test, switch_epoch_fails_with_the_cause_if_a_pu
         EXPECT_NE(message.find("injected pull failure"), std::string::npos) << message;
     }
     EXPECT_EQ(datastore_->epoch_id_switched(), epoch_before);
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
 }
 
 // If shutdown() is called, switch_epoch() waiting for the completion of the transfer fails as a cancellation by a
@@ -1265,6 +1362,7 @@ TEST_F(datastore_remote_recovery_test, switch_epoch_fails_if_shutdown_is_called_
         std::string const message = e.what();
         EXPECT_NE(message.find("cancelled by a stop request"), std::string::npos) << message;
     }
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
 }
 
 // switch_epoch() before ready() returns without waiting for the completion of the transfer (the processing of the
@@ -1284,6 +1382,133 @@ TEST_F(datastore_remote_recovery_test, switch_epoch_before_ready_does_not_wait) 
 
     EXPECT_EQ(status, std::future_status::ready);
     EXPECT_EQ(epoch_switched, epoch_after_source);
+}
+
+// After the completion, the log directory has only the files transferred from the source server, and the snapshot
+// file and its locator file created on the server being started (the rotated WAL file that has been compacted is
+// not transferred). The content of a transferred file is the same as that of the source server. Only the epoch
+// file is the same as the one after a normal startup from the same source, because ready() appends the durable
+// epoch to it. last_epoch() is also the same as that of the normal startup
+TEST_F(datastore_remote_recovery_test, log_directory_after_the_completion_corresponds_to_the_source) {
+    create_source_with(true, true);
+    {
+        std::ofstream blob{(source_dir() / blob_file).string(), std::ios::binary};
+        blob << "blob";
+    }
+    limestone::api::epoch_id_type const last_epoch_of_normal_startup = start_a_copy_of_the_source_normally();
+    use_remote_recovery_mode();
+    start_datastore_with_blob_gc(false);
+    datastore_->ready();
+
+    datastore_->wait_for_transfer_completion();
+
+    EXPECT_EQ(datastore_->last_epoch(), last_epoch_of_normal_startup);
+    datastore_->shutdown();
+    boost::filesystem::path const compacted_file = compacted_file_in_source();
+    std::set<boost::filesystem::path> const transferred{
+        manifest_file, catalog_file, boost::filesystem::path{catalog_file.string() + ".back"}, epoch_file, wal_file,
+        compacted_file, locator_file_of(compacted_file), blob_file};
+    std::set<boost::filesystem::path> expected = transferred;
+    expected.insert(snapshot_file());
+    expected.insert(locator_file_of(snapshot_file()));
+    EXPECT_EQ(files_under(log_dir()), expected);
+    for (boost::filesystem::path const& file : transferred) {
+        boost::filesystem::path const& origin = (file == epoch_file) ? normal_dir() : source_dir();
+        EXPECT_TRUE(read_file(log_dir() / file) == read_file(origin / file)) << file.string();
+    }
+}
+
+// The snapshot file and its locator file that the remote recovery creates are identical, byte for byte, to those
+// that a normal startup from the same source creates. It is checked in the four cases of whether the source has
+// WAL files and whether it has a compacted WAL file
+TEST_F(datastore_remote_recovery_test, snapshot_file_matches_a_normal_startup_with_wal_files_only) {
+    create_source_with(false, true);
+    expect_the_same_snapshot_file_as_a_normal_startup();
+}
+
+TEST_F(datastore_remote_recovery_test, snapshot_file_matches_a_normal_startup_with_no_wal_file_and_no_compacted_file) {
+    create_source_with(false, false);
+    expect_the_same_snapshot_file_as_a_normal_startup();
+}
+
+TEST_F(datastore_remote_recovery_test, snapshot_file_matches_a_normal_startup_with_a_compacted_file_only) {
+    create_source_with(true, false);
+    expect_the_same_snapshot_file_as_a_normal_startup();
+}
+
+TEST_F(datastore_remote_recovery_test, snapshot_file_matches_a_normal_startup_with_wal_files_and_a_compacted_file) {
+    create_source_with(true, true);
+    expect_the_same_snapshot_file_as_a_normal_startup();
+}
+
+// A normal startup in the same log directory after a failed remote recovery fails because of the marker file
+TEST_F(datastore_remote_recovery_test, normal_startup_after_a_failed_remote_recovery_fails) {
+    ASSERT_NO_FATAL_FAILURE(fail_a_remote_recovery());
+    use_normal_mode();
+
+    try {
+        start_datastore();
+        FAIL() << "the constructor did not throw";
+    } catch (limestone_exception const& e) {
+        std::string const message = e.what();
+        EXPECT_NE(message.find("has not completed (marker file:"), std::string::npos) << message;
+    }
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
+}
+
+// The remote recovery into the same log directory after a failed remote recovery also fails because of the marker
+// file (the check of the marker file comes before the check that the directory is empty). Nothing is pulled
+TEST_F(datastore_remote_recovery_test, remote_recovery_after_a_failed_remote_recovery_fails) {
+    ASSERT_NO_FATAL_FAILURE(fail_a_remote_recovery());
+    std::size_t const pulls_before = control_.completed_pulls().size();
+
+    try {
+        start_datastore();
+        FAIL() << "the constructor did not throw";
+    } catch (limestone_exception const& e) {
+        std::string const message = e.what();
+        EXPECT_NE(message.find("has not completed (marker file:"), std::string::npos) << message;
+    }
+    EXPECT_EQ(control_.completed_pulls().size(), pulls_before);
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
+}
+
+// A failure of the listing of the files directly under the log directory is a failure of the startup. Nothing is
+// pulled. The marker file remains
+TEST_F(datastore_remote_recovery_test, fails_if_the_listing_of_the_log_directory_fails) {
+    create_source();
+    use_remote_recovery_mode();
+    control_.fail_list_files(".", "injected listing failure");
+
+    try {
+        start_datastore();
+        FAIL() << "the constructor did not throw";
+    } catch (limestone_exception const& e) {
+        std::string const message = e.what();
+        EXPECT_NE(message.find("injected listing failure"), std::string::npos) << message;
+    }
+    EXPECT_TRUE(control_.completed_pulls().empty());
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
+}
+
+// A failure of the listing of the blob directory cancels the transfer. The startup fails at ready() or at
+// wait_for_transfer_completion(), with an exception that carries the content of the first failure (which of them
+// fails depends on the order of the failure and the pull of the WAL file). The marker file remains
+TEST_F(datastore_remote_recovery_test, startup_fails_if_the_listing_of_the_blob_directory_fails) {
+    create_source();
+    use_remote_recovery_mode();
+    control_.fail_list_files("blob", "injected listing failure");
+    start_datastore();
+
+    try {
+        datastore_->ready();
+        datastore_->wait_for_transfer_completion();
+        FAIL() << "neither ready() nor wait_for_transfer_completion() threw";
+    } catch (limestone_exception const& e) {
+        std::string const message = e.what();
+        EXPECT_NE(message.find("injected listing failure"), std::string::npos) << message;
+    }
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
 }
 
 // wait_for_transfer_completion() before ready() writes a FATAL log and aborts
