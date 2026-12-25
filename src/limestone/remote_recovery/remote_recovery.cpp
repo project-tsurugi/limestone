@@ -204,6 +204,22 @@ bool remote_recovery::wait_until_finished() {
     return ! cancelled_;
 }
 
+void remote_recovery::disconnect() {
+    {
+        std::scoped_lock<std::mutex> const lock(mutex_);
+        // disconnecting in the middle of the transfer would make the pulls in progress fail, and the failure would
+        // be recorded as a failure of the transfer
+        bool const completed = pulls_started_ && running_threads_ == 0 && ! cancelled_;
+        if (! completed) {
+            LOG_LP(FATAL) << "disconnect() is called before the transfer completes";
+        }
+    }
+    startup_file_transfer_client_base::operation_result const result = client_->disconnect();
+    if (! result.success) {
+        LOG_AND_THROW_EXCEPTION("Failed to disconnect from the source server: " + result.error_message);
+    }
+}
+
 bool remote_recovery::wait_for_locator_files() {
     std::unique_lock<std::mutex> lock(mutex_);
     pull_progressed_.wait(lock, [this] { return remaining_locator_files_ == 0 || cancelled_; });

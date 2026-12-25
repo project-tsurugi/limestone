@@ -24,6 +24,9 @@ namespace limestone::internal {
 /**
  * @brief Starts the online compaction worker thread only once.
  * @details launch() and close() exclude each other. launch() after close() does nothing.
+ * After hold(), the start is held until release() is called. launch() during the hold does not start the thread
+ * and only remembers that the start was requested. release() ends the hold, and starts the thread if the start was
+ * requested.
  */
 class compaction_worker_launcher {
 public:
@@ -42,6 +45,21 @@ public:
     void launch() noexcept;
 
     /**
+     * @brief Holds the start. launch() from now on does not start the worker thread until release() is called.
+     * @details Changes nothing if the thread has been started.
+     * @attention this function is thread-safe.
+     */
+    void hold() noexcept;
+
+    /**
+     * @brief Ends the hold. Starts the worker thread if launch() was called during the hold.
+     * @details Does not start the thread if it has been started, or after close(). Does nothing if the start is
+     *          not held. If the start fails, writes a FATAL log and aborts.
+     * @attention this function is thread-safe.
+     */
+    void release() noexcept;
+
+    /**
      * @brief Disables launch() from now on.
      * @details No launch() is in progress when this function returns.
      * @attention this function is thread-safe.
@@ -58,6 +76,10 @@ private:
     std::mutex mutex_{};
     bool launched_{false};
     bool closed_{false};
+    /// The start is held
+    bool held_{false};
+    /// launch() was called during the hold
+    bool requested_{false};
     std::function<void()> start_;
 };
 

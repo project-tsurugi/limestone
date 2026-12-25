@@ -1070,6 +1070,59 @@ TEST_F(remote_recovery_test, non_standard_exception_in_a_pull_thread_is_recorded
     expect_failure(recovery, "pull", "", "unknown exception");
 }
 
+// disconnect() after the transfer has completed successfully disconnects. stop() after that only waits, and does
+// not disconnect again
+TEST_F(remote_recovery_test, disconnect_disconnects_after_the_transfer_completes) {
+    write_all_source_files();
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
+    recovery.connect();
+    recovery.start_blob_listing();
+    recovery.start_pulls(all_targets(), large_capacity);
+    ASSERT_TRUE(recovery.wait_until_finished());
+    EXPECT_EQ(client_.disconnect_count(), 0);
+
+    recovery.disconnect();
+
+    EXPECT_EQ(client_.disconnect_count(), 1);
+    recovery.stop();
+    EXPECT_EQ(client_.disconnect_count(), 1);
+    EXPECT_FALSE(recovery.cancelled());
+    EXPECT_FALSE(recovery.failure().has_value());
+    EXPECT_EQ(recovery.compacted_file_state()->load(), file_write_state::written);
+}
+
+// If the disconnection fails, disconnect() throws an exception with the cause. It is not recorded as a failure of
+// the transfer
+TEST_F(remote_recovery_test, disconnect_throws_if_the_disconnection_fails) {
+    write_all_source_files();
+    client_.fail_disconnect();
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
+    recovery.connect();
+    recovery.start_blob_listing();
+    recovery.start_pulls(all_targets(), large_capacity);
+    ASSERT_TRUE(recovery.wait_until_finished());
+
+    try {
+        recovery.disconnect();
+        FAIL() << "disconnect() did not throw";
+    } catch (limestone_exception const& e) {
+        std::string const message = e.what();
+        EXPECT_NE(message.find("injected disconnect failure"), std::string::npos) << message;
+    }
+
+    EXPECT_FALSE(recovery.cancelled());
+    EXPECT_FALSE(recovery.failure().has_value());
+}
+
+// disconnect() before the transfer completes aborts with a FATAL log.
+TEST_F(remote_recovery_test, disconnect_before_the_transfer_completes_aborts) {
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    remote_recovery recovery(std::move(owned_client_), log_dir(), real_ops_, registry_);
+    recovery.connect();
+
+    EXPECT_DEATH(recovery.disconnect(), "disconnect\\(\\) is called before the transfer completes");
+}
+
 // The second call of start_blob_listing() aborts with a FATAL log.
 TEST_F(remote_recovery_test, start_blob_listing_twice_aborts) {
     ::testing::FLAGS_gtest_death_test_style = "threadsafe";

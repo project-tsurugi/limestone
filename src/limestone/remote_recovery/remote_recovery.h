@@ -154,6 +154,14 @@ public:
     [[nodiscard]] bool wait_until_finished();
 
     /**
+     * @brief Disconnects from the source server.
+     * @details It must be called after the whole transfer has completed successfully (after wait_until_finished()
+     * returned true). If it is called before that, it writes a FATAL log and aborts.
+     * @throws limestone_exception if the disconnection fails
+     */
+    void disconnect();
+
+    /**
      * @brief Waits until the pulls of all the locator files succeed.
      * @details It must be called after start_pulls(). It returns at once if there is no locator file to transfer.
      * @return true if all of them have succeeded, false if the transfer is cancelled before that
