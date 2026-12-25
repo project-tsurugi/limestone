@@ -817,6 +817,13 @@ epoch_id_type datastore::last_epoch() const noexcept { return static_cast<epoch_
 void datastore::switch_epoch(epoch_id_type new_epoch_id) {
     TRACE_FINE_START << "new_epoch_id=" << new_epoch_id;
     try {
+        // wait for the completion of the transfer only when the datastore was started with the remote recovery
+        // and ready() has been called. If the epoch were advanced before the completion, the commits of updates
+        // would start before the transfer is known to have succeeded. Before ready(), the processing of the
+        // completion has not started yet, so it does not wait (if it waited, it would never return)
+        if (impl_->get_remote_recovery() != nullptr && state_ != state::not_ready) {
+            impl_->wait_for_remote_recovery_completion();
+        }
         check_after_ready(static_cast<const char*>(__func__));
         auto neid = static_cast<std::uint64_t>(new_epoch_id);
         if (auto switched = epoch_id_switched_.load(); neid <= switched) {
