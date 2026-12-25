@@ -31,6 +31,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <thread>
 #include <vector>
 
 #include <boost/filesystem/path.hpp>
@@ -56,6 +57,7 @@
 #include <rdma/rdma_send_stream_base.h>
 #include <rdma/rdma_sender_base.h>
 #include <remote_recovery/remote_recovery.h>
+#include <remote_recovery/remote_recovery_completion.h>
 #include <remote_recovery/startup_file_transfer_client_base.h>
 #include <remote_recovery/startup_file_transfer_client_factory.h>
 #include <remote_recovery/startup_file_transfer_settings.h>
@@ -169,12 +171,13 @@ public:
     get_startup_file_transfer_settings_result() const noexcept;
 
     /**
-     * @brief In a normal startup, removes the list file of the BLOB files that the previous remote recovery left,
-     *        if any.
+     * @brief Removes the list file of the BLOB files, if any, and fsyncs the blob directory.
+     * @details A normal startup removes the one that the previous remote recovery left. The remote recovery
+     * removes it after the transfer completes.
      * @param location the log directory
      * @throws limestone_io_exception if the removal or the fsync of the blob directory fails
      */
-    void remove_stale_blob_list_file(boost::filesystem::path const& location) const;
+    void remove_blob_list_file(boost::filesystem::path const& location) const;
 
     /**
      * @brief Begins the remote recovery. Runs on the calling thread until the control files are received and the
@@ -246,8 +249,47 @@ public:
     [[nodiscard]] std::optional<limestone::internal::compacted_file_transfer> get_compacted_file_transfer() const;
 
     /**
-     * @brief Stops the background threads of the remote recovery and waits for them to end. Does nothing if the
-     *        remote recovery has not been begun.
+     * @brief The values with which the processing of the completion of the remote recovery starts the scans of
+     *        the BLOB file GC. It holds the values as of ready().
+     */
+    struct blob_gc_startup_scan {
+        /// whether the BLOB file GC is enabled in the configuration
+        bool enabled{};
+        /// the object of the BLOB file GC. It must stay alive until the thread that processes the completion ends
+        limestone::internal::blob_file_garbage_collector* collector{};
+        /// the upper bound of the targets of the GC (the BLOB ID to be issued next)
+        blob_id_type boundary{};
+        boost::filesystem::path snapshot_file{};
+        boost::filesystem::path compacted_file{};
+    };
+
+    /**
+     * @brief Starts the thread that processes the completion of the remote recovery.
+     * @details The thread does the following in this order. Waits for the whole transfer to succeed. Disconnects
+     * from the source server. Removes the list file of the BLOB files. Fsyncs the directories that contain the
+     * received files (the log directory and the subdirectories of the blob directory). Removes the marker file.
+     * Starts the scans of the BLOB file GC. Ends the hold of the start of the compaction worker thread. Records
+     * the completion.
+     * If the transfer is cancelled, or if any of the steps fails, it records the failure and ends there.
+     * Call it only once, at the end of ready() of the remote recovery. The launcher of the compaction worker
+     * thread must have been set.
+     * @param location the log directory
+     * @param scan the values with which the scans of the BLOB file GC are started
+     */
+    void start_remote_recovery_completion(boost::filesystem::path const& location, blob_gc_startup_scan const& scan);
+
+    /**
+     * @brief Waits until the processing of the completion of the remote recovery ends.
+     * @details It returns at once if the startup is not the remote recovery, or if it has completed.
+     * @throws limestone_exception if the transfer was cancelled, or if the processing of the completion failed
+     */
+    void wait_for_remote_recovery_completion();
+
+    /**
+     * @brief Stops the background threads of the remote recovery (the threads of the transfer and the thread that
+     *        processes the completion) and waits for them to end. Does nothing if the remote recovery has not
+     *        been begun.
+     * @details If it is called before the completion, the remote recovery is recorded as failed.
      */
     void stop_remote_recovery();
 
@@ -817,6 +859,25 @@ private:
      */
     void verify_remote_manifest(boost::filesystem::path const& location) const;
 
+    /**
+     * @brief The body of the thread that processes the completion. It lets no exception out, and records the
+     *        result in the state of the completion.
+     * @param location the log directory
+     * @param scan the values with which the scans of the BLOB file GC are started
+     */
+    void run_remote_recovery_completion(boost::filesystem::path const& location,
+                                        blob_gc_startup_scan const& scan) noexcept;
+
+    /**
+     * @brief Does the steps of the processing of the completion of the remote recovery, in order.
+     * @param location the log directory
+     * @param scan the values with which the scans of the BLOB file GC are started
+     * @throws limestone_exception if the transfer was cancelled, or if the disconnection fails
+     * @throws limestone_io_exception if the removal of the list file of the BLOB files, an fsync, or the removal
+     *         of the marker file fails
+     */
+    void complete_remote_recovery(boost::filesystem::path const& location, blob_gc_startup_scan const& scan);
+
     [[nodiscard]] limestone::internal::blob_file_resolver& require_blob_file_resolver() noexcept;
     [[nodiscard]] limestone::internal::blob_file_resolver const& require_blob_file_resolver() const noexcept;
 
@@ -1032,6 +1093,12 @@ private:
     // The size of the compacted WAL file received in the listing of the source server. Empty if there is no
     // compacted WAL file to transfer
     std::optional<std::uint64_t> remote_compacted_file_size_{};
+
+    // the state of the completion of the remote recovery
+    limestone::internal::remote_recovery_completion remote_recovery_completion_{};
+
+    // the thread that processes the completion of the remote recovery. stop_remote_recovery() waits for it to end
+    std::thread remote_recovery_completion_thread_{};
 
     // The live blob_pools and the next_blob_id at the creation of each. The blob GC at
     // online compaction takes the minimum of these values as its boundary and considers

@@ -14,7 +14,9 @@
  * limitations under the License.
  */
 
+#include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <fstream>
@@ -22,6 +24,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -39,7 +42,9 @@
 #include <limestone/api/log_channel.h>
 #include <limestone/api/snapshot.h>
 
+#include <blob_file_resolver.h>
 #include <datastore_impl.h>
+#include <file_operations.h>
 #include <internal.h>
 #include <limestone_exception_helper.h>
 #include <locator/locator_format.h>
@@ -77,6 +82,48 @@ constexpr std::chrono::milliseconds wait_check_time{100};
 // The number of the entries written in one session
 constexpr int entries_per_session = 100;
 
+// The file operations that record the fsyncs of directories and the unlinks of files in the order of the calls.
+// They can also make the fsync of a specified directory fail. They can be called from multiple threads at the same
+// time
+class recording_file_operations : public limestone::internal::real_file_operations {
+public:
+    int fsync_directory(const boost::filesystem::path& dir) override {
+        {
+            std::scoped_lock<std::mutex> const lock(mutex_);
+            events_.emplace_back("fsync " + dir.string());
+            if (failing_directory_.has_value() && failing_directory_.value() == dir) {
+                errno = EIO;
+                return -1;
+            }
+        }
+        return real_file_operations::fsync_directory(dir);
+    }
+
+    int unlink(const char* filename) override {
+        {
+            std::scoped_lock<std::mutex> const lock(mutex_);
+            events_.emplace_back(std::string{"unlink "} + filename);
+        }
+        return real_file_operations::unlink(filename);
+    }
+
+    // Makes the fsyncs of dir fail from now on
+    void fail_fsync_of(boost::filesystem::path const& dir) {
+        std::scoped_lock<std::mutex> const lock(mutex_);
+        failing_directory_ = dir;
+    }
+
+    [[nodiscard]] std::vector<std::string> events() const {
+        std::scoped_lock<std::mutex> const lock(mutex_);
+        return events_;
+    }
+
+private:
+    mutable std::mutex mutex_{};
+    std::vector<std::string> events_{};
+    std::optional<boost::filesystem::path> failing_directory_{};
+};
+
 } // namespace
 
 // The tests of the path of the remote recovery in the constructor of datastore. Another directory created by a
@@ -92,6 +139,7 @@ protected:
 
     void TearDown() override {
         datastore_ = nullptr;
+        limestone::api::datastore_impl::set_file_operations_for_test(nullptr);
         limestone::testing::enable_exception_throwing = false;
         boost::filesystem::remove_all(base_location);
     }
@@ -272,6 +320,65 @@ protected:
         datastore_ = std::make_unique<limestone::api::datastore_test>(configuration_of(log_dir()));
     }
 
+    // Starts with the specified setting of the BLOB file GC
+    void start_datastore_with_blob_gc(bool enabled) {
+        limestone::api::configuration conf = configuration_of(log_dir());
+        conf.set_blob_gc(enabled);
+        datastore_ = std::make_unique<limestone::api::datastore_test>(conf);
+    }
+
+    // Makes the datastores created from now on use file_ops_
+    void use_recording_file_operations() {
+        limestone::api::datastore_impl::set_file_operations_for_test(&file_ops_);
+    }
+
+    // Creates the log directory of the source server by a normal startup. An entry of the WAL refers to the BLOB
+    // of ID 2. Two BLOB files are placed: ID 1 (referred to from nowhere) and ID 2
+    static void create_source_with_an_unreferenced_blob() {
+        {
+            limestone::api::datastore_test source{configuration_of(source_dir())};
+            limestone::api::log_channel& channel = source.create_channel();
+            source.ready();
+            source.switch_epoch(1);
+            channel.begin_session();
+            channel.add_entry(1, "key", "value", {1, 0}, {2});
+            channel.end_session();
+            source.switch_epoch(2);
+            source.shutdown();
+        }
+        limestone::internal::blob_file_resolver const resolver{source_dir()};
+        for (limestone::api::blob_id_type const id : {1, 2}) {
+            std::ofstream blob{resolver.resolve_path(id).string(), std::ios::binary};
+            blob << "blob";
+        }
+    }
+
+    // Returns the path of a BLOB file in the log directory of the server being started
+    static boost::filesystem::path blob_path_in_log_dir(limestone::api::blob_id_type id) {
+        limestone::internal::blob_file_resolver const resolver{log_dir()};
+        return resolver.resolve_path(id);
+    }
+
+    static boost::filesystem::path blob_list_file() {
+        return log_dir() / "blob" / std::string(remote_recovery::blob_list_file_name);
+    }
+
+    // Waits until path no longer exists
+    static bool wait_for_absence(boost::filesystem::path const& path) {
+        std::chrono::steady_clock::time_point const deadline = std::chrono::steady_clock::now() + wait_limit;
+        while (boost::filesystem::exists(path)) {
+            if (std::chrono::steady_clock::now() > deadline) {
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool compaction_worker_launched() const {
+        return datastore_->get_impl()->get_compaction_worker_launcher()->launched();
+    }
+
     [[nodiscard]] remote_recovery& recovery() const {
         return *datastore_->get_impl()->get_remote_recovery();
     }
@@ -281,6 +388,7 @@ protected:
         return std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
     }
 
+    recording_file_operations file_ops_{};
     test_log_transfer_environment log_transfer_environment_{};
     local_copy_transfer_control control_{};
     local_copy_startup_file_transfer_client_factory factory_{source_dir(), control_};
@@ -841,7 +949,264 @@ TEST_F(datastore_remote_recovery_test, cursor_waiting_for_the_compacted_file_thr
     EXPECT_THROW(read.get(), limestone_exception);
 }
 
+// Even if the upper layer does not call wait_for_transfer_completion(), the completion is processed when the
+// transfer ends. The marker file and the list file of the BLOB files are removed, and the received files remain
+TEST_F(datastore_remote_recovery_test, completes_without_the_call_of_wait_for_transfer_completion) {
+    create_source();
+    use_remote_recovery_mode();
+    start_datastore();
+
+    datastore_->ready();
+
+    EXPECT_TRUE(wait_for_absence(remote_recovery_marker::path_in(log_dir())));
+    EXPECT_FALSE(boost::filesystem::exists(blob_list_file()));
+    EXPECT_TRUE(boost::filesystem::exists(log_dir() / wal_file));
+    EXPECT_EQ(read_file(log_dir() / blob_file), "blob");
+    EXPECT_TRUE(recovery().wait_until_finished());
+}
+
+// wait_for_transfer_completion() does not return until the transfer of the BLOB files and the processing of the
+// completion end. A call after the completion returns at once
+TEST_F(datastore_remote_recovery_test, wait_for_transfer_completion_waits_for_the_completion) {
+    create_source();
+    use_remote_recovery_mode();
+    control_.hold_pull(blob_file);
+    start_datastore();
+    datastore_->ready();
+
+    std::future<void> waited =
+        std::async(std::launch::async, [this] { datastore_->wait_for_transfer_completion(); });
+    EXPECT_TRUE(control_.wait_for_pull_start(blob_file, wait_limit));
+    EXPECT_EQ(waited.wait_for(wait_check_time), std::future_status::timeout);
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
+
+    control_.release_pull(blob_file);
+
+    ASSERT_EQ(waited.wait_for(wait_limit), std::future_status::ready);
+    waited.get();
+    EXPECT_FALSE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
+    EXPECT_FALSE(boost::filesystem::exists(blob_list_file()));
+    EXPECT_EQ(read_file(log_dir() / blob_file), "blob");
+    datastore_->wait_for_transfer_completion();
+}
+
+// The processing of the completion fsyncs the log directory and the subdirectories of the blob directory, and
+// then removes the marker file. After that, it fsyncs the log directory once more
+TEST_F(datastore_remote_recovery_test, completion_fsyncs_the_directories_before_removing_the_marker_file) {
+    create_source();
+    use_remote_recovery_mode();
+    use_recording_file_operations();
+    control_.hold_pull(blob_file);
+    start_datastore();
+    datastore_->ready();
+    ASSERT_TRUE(control_.wait_for_pull_start(blob_file, wait_limit));
+    // exclude the records so far (the fsyncs in the constructor and in ready())
+    std::size_t const recorded_before = file_ops_.events().size();
+
+    control_.release_pull(blob_file);
+    datastore_->wait_for_transfer_completion();
+
+    std::vector<std::string> const all_events = file_ops_.events();
+    std::vector<std::string> const events{
+        all_events.begin() + static_cast<std::ptrdiff_t>(recorded_before), all_events.end()};
+    std::string const marker_unlink = "unlink " + remote_recovery_marker::path_in(log_dir()).string();
+    std::string const log_dir_fsync = "fsync " + log_dir().string();
+    std::vector<std::string>::const_iterator const unlinked =
+        std::find(events.begin(), events.end(), marker_unlink);
+    ASSERT_NE(unlinked, events.end());
+    EXPECT_NE(std::find(events.begin(), unlinked, log_dir_fsync), unlinked);
+    limestone::internal::blob_file_resolver const resolver{log_dir()};
+    EXPECT_EQ(resolver.get_subdirectories().size(), 100U);
+    for (boost::filesystem::path const& subdirectory : resolver.get_subdirectories()) {
+        EXPECT_NE(std::find(events.begin(), unlinked, "fsync " + subdirectory.string()), unlinked)
+            << subdirectory.string();
+    }
+    EXPECT_NE(std::find(unlinked, events.end(), log_dir_fsync), events.end());
+}
+
+// The processing of the completion starts the scans of the BLOB file GC. The BLOB file referred to from nowhere
+// is removed
+TEST_F(datastore_remote_recovery_test, completion_starts_the_scans_of_the_blob_file_gc) {
+    create_source_with_an_unreferenced_blob();
+    use_remote_recovery_mode();
+    start_datastore_with_blob_gc(true);
+    datastore_->ready();
+
+    datastore_->wait_for_transfer_completion();
+    datastore_->wait_for_blob_file_garbace_collector();
+
+    EXPECT_FALSE(boost::filesystem::exists(blob_path_in_log_dir(1)));
+    EXPECT_TRUE(boost::filesystem::exists(blob_path_in_log_dir(2)));
+}
+
+// If the BLOB file GC is disabled in the configuration, the processing of the completion does not start the
+// scans. The BLOB file that is not referred to also remains
+TEST_F(datastore_remote_recovery_test, completion_does_not_start_the_blob_file_gc_if_it_is_disabled) {
+    create_source_with_an_unreferenced_blob();
+    use_remote_recovery_mode();
+    start_datastore_with_blob_gc(false);
+    datastore_->ready();
+
+    datastore_->wait_for_transfer_completion();
+    datastore_->wait_for_blob_file_garbace_collector();
+
+    EXPECT_TRUE(boost::filesystem::exists(blob_path_in_log_dir(1)));
+    EXPECT_TRUE(boost::filesystem::exists(blob_path_in_log_dir(2)));
+}
+
+// If the pull of a BLOB file fails, wait_for_transfer_completion() fails with an exception that carries the
+// content of the first failure. The marker file remains
+TEST_F(datastore_remote_recovery_test, wait_for_transfer_completion_fails_with_the_cause_if_a_pull_fails) {
+    create_source();
+    use_remote_recovery_mode();
+    // hold the pull, and make it fail after ready() returns (if it failed during ready(), ready() would fail)
+    control_.hold_pull(blob_file);
+    control_.fail_pull(blob_file, "injected pull failure");
+    start_datastore();
+    datastore_->ready();
+    ASSERT_TRUE(control_.wait_for_pull_start(blob_file, wait_limit));
+
+    control_.release_pull(blob_file);
+
+    try {
+        datastore_->wait_for_transfer_completion();
+        FAIL() << "wait_for_transfer_completion() did not throw";
+    } catch (limestone_exception const& e) {
+        std::string const message = e.what();
+        EXPECT_NE(message.find("injected pull failure"), std::string::npos) << message;
+        EXPECT_NE(message.find(blob_file.string()), std::string::npos) << message;
+    }
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
+}
+
+// If an fsync in the processing of the completion fails, wait_for_transfer_completion() fails with an exception.
+// The marker file remains
+TEST_F(datastore_remote_recovery_test, wait_for_transfer_completion_fails_if_the_completion_fails) {
+    create_source();
+    use_remote_recovery_mode();
+    use_recording_file_operations();
+    control_.hold_pull(blob_file);
+    start_datastore();
+    datastore_->ready();
+    ASSERT_TRUE(control_.wait_for_pull_start(blob_file, wait_limit));
+    file_ops_.fail_fsync_of(log_dir());
+
+    control_.release_pull(blob_file);
+
+    try {
+        datastore_->wait_for_transfer_completion();
+        FAIL() << "wait_for_transfer_completion() did not throw";
+    } catch (limestone_exception const& e) {
+        std::string const message = e.what();
+        EXPECT_NE(message.find("fail to fsync directory"), std::string::npos) << message;
+    }
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
+}
+
+// If shutdown() is called in the middle of the transfer, wait_for_transfer_completion() after that fails as a
+// cancellation by a request to stop. The marker file remains
+TEST_F(datastore_remote_recovery_test, wait_for_transfer_completion_fails_after_shutdown_during_the_transfer) {
+    create_source();
+    use_remote_recovery_mode();
+    control_.hold_pull(blob_file);
+    start_datastore();
+    datastore_->ready();
+    ASSERT_TRUE(control_.wait_for_pull_start(blob_file, wait_limit));
+
+    datastore_->shutdown();
+
+    try {
+        datastore_->wait_for_transfer_completion();
+        FAIL() << "wait_for_transfer_completion() did not throw";
+    } catch (limestone_exception const& e) {
+        std::string const message = e.what();
+        EXPECT_NE(message.find("cancelled by a stop request"), std::string::npos) << message;
+    }
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
+}
+
+// If shutdown() is called before ready(), wait_for_transfer_completion() after that fails instead of waiting
+// forever
+TEST_F(datastore_remote_recovery_test, wait_for_transfer_completion_fails_after_shutdown_before_ready) {
+    create_source();
+    use_remote_recovery_mode();
+    start_datastore();
+
+    datastore_->shutdown();
+
+    try {
+        datastore_->wait_for_transfer_completion();
+        FAIL() << "wait_for_transfer_completion() did not throw";
+    } catch (limestone_exception const& e) {
+        std::string const message = e.what();
+        EXPECT_NE(message.find("stopped before it completed"), std::string::npos) << message;
+    }
+}
+
+// When the snapshot and the cursors are destroyed first and the transfer completes later, the compaction worker
+// thread starts when the transfer completes
+TEST_F(datastore_remote_recovery_test, compaction_worker_starts_at_the_completion_if_the_snapshot_is_released_first) {
+    create_source();
+    use_remote_recovery_mode();
+    control_.hold_pull(blob_file);
+    start_datastore();
+    datastore_->ready();
+    ASSERT_TRUE(control_.wait_for_pull_start(blob_file, wait_limit));
+
+    EXPECT_FALSE(read_all_with_cursor().empty());
+    EXPECT_FALSE(compaction_worker_launched());
+
+    control_.release_pull(blob_file);
+    datastore_->wait_for_transfer_completion();
+
+    EXPECT_TRUE(compaction_worker_launched());
+}
+
+// When the transfer completes first and the snapshot and the cursors are destroyed later, the compaction worker
+// thread starts when they are destroyed
+TEST_F(datastore_remote_recovery_test, compaction_worker_starts_at_the_release_of_the_snapshot_if_completed_first) {
+    create_source();
+    use_remote_recovery_mode();
+    start_datastore();
+    datastore_->ready();
+
+    datastore_->wait_for_transfer_completion();
+    EXPECT_FALSE(compaction_worker_launched());
+
+    EXPECT_FALSE(read_all_with_cursor().empty());
+
+    EXPECT_TRUE(compaction_worker_launched());
+}
+
+// wait_for_transfer_completion() before ready() writes a FATAL log and aborts
+TEST_F(datastore_remote_recovery_test, wait_for_transfer_completion_before_ready_aborts) {
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    create_source();
+    use_remote_recovery_mode();
+
+    // create the datastore only in the child process. If it were created in the parent process, SetUp() of the
+    // child process would remove the same directory while the background threads of the transfer are running
+    EXPECT_DEATH(
+        {
+            start_datastore();
+            datastore_->wait_for_transfer_completion();
+        },
+        "wait_for_transfer_completion\\(\\) is called before ready\\(\\)");
+}
+
 #endif // LIMESTONE_ENABLE_RDMA
+
+// In a normal startup, wait_for_transfer_completion() returns without doing anything, both before and after
+// ready()
+TEST_F(datastore_remote_recovery_test, wait_for_transfer_completion_does_nothing_in_a_normal_startup) {
+    start_datastore();
+    datastore_->wait_for_transfer_completion();
+
+    datastore_->ready();
+    datastore_->wait_for_transfer_completion();
+
+    EXPECT_EQ(datastore_->get_impl()->get_remote_recovery(), nullptr);
+}
 
 // A normal startup removes the list file of the BLOB files that the previous remote recovery left
 TEST_F(datastore_remote_recovery_test, normal_startup_removes_the_stale_blob_list_file) {

@@ -135,6 +135,20 @@ public:
     void ready();
 
     /**
+     * @brief Waits until the transfer of all the files of the remote recovery, and the processing of its
+     * completion after that, end.
+     * @details Call it after ready() when the datastore was started with the remote recovery. It returns at once
+     * if they have completed. It returns without doing anything if the datastore was not started with the remote
+     * recovery.
+     * @exception limestone_exception if the transfer, or the processing of its completion, fails
+     * @note Currently, this function does not throw an exception but logs the error and aborts the process.
+     *       However, throwing an exception is the intended behavior, and this will be restored in future versions.
+     *       Therefore, callers of this API must handle the exception properly as per the original design.
+     * @attention this function is thread-safe.
+     */
+    void wait_for_transfer_completion();
+
+    /**
      * @brief provides a pointer of the snapshot object
      * @details snapshot used is location_ / snapshot::subdirectory_name_ / snapshot::file_name_
      * @return the reference to the object associated with the latest available snapshot

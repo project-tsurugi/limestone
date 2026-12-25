@@ -275,7 +275,7 @@ datastore::datastore(configuration const& conf) : location_(conf.get_data_locati
         if (!remote_recovery) {
             impl_->acquire_manifest_lock(location_);
             // removed after the lock is acquired, so that a log directory another process is using is not modified
-            impl_->remove_stale_blob_list_file(location_);
+            impl_->remove_blob_list_file(location_);
 
             auto migration_info = internal::check_and_migrate_logdir_format(location_);
             impl_->set_migration_info(migration_info);
@@ -640,6 +640,11 @@ void datastore::ready() {
         impl_->set_compaction_worker_launcher(std::make_shared<limestone::internal::compaction_worker_launcher>([this]() {
             online_compaction_worker_future_ = std::async(std::launch::async, &datastore::online_compaction_worker, this);
         }));
+        if (remote_recovery) {
+            // hold the start of the worker thread until the transfer completes. The processing of the completion
+            // ends the hold
+            impl_->get_compaction_worker_launcher()->hold();
+        }
         // Move the durable epoch into the current epoch file before removing the rotated epoch files. The value to
         // write is the durable epoch read at startup, not the greatest epoch that appeared in the WAL
         // (epoch_id_informed_); the latter includes the epochs of the snippets invalidated for being beyond the
@@ -663,6 +668,13 @@ void datastore::ready() {
             LOG(INFO) << "WAL rotation completed.";
         }
 
+        if (remote_recovery) {
+            // the completion of the transfer is processed by the thread started here, without relying on a call
+            // from the upper layer
+            impl_->start_remote_recovery_completion(
+                location_, {blob_gc_enabled, blob_file_garbage_collector_.get(), next_blob_id, snapshot_file,
+                            compacted_file});
+        }
         state_ = state::ready;
         if (impl_ ->is_replication_configured() && impl_->is_master()) {
             if (impl_->get_replication_config_result().config.mode() == replication_mode::rdma) {
@@ -679,6 +691,23 @@ void datastore::ready() {
             }
         }
         TRACE_END;
+    } catch (...) {
+        HANDLE_EXCEPTION_AND_ABORT();
+    }
+}
+
+void datastore::wait_for_transfer_completion() {
+    try {
+        if (impl_->get_remote_recovery() == nullptr) {
+            // a normal startup and a startup as a replica have nothing to wait for
+            return;
+        }
+        if (state_ == state::not_ready) {
+            // the processing of the completion starts after ready(). If the thread that calls ready() waited
+            // here, it would never return
+            LOG_LP(FATAL) << "wait_for_transfer_completion() is called before ready()";
+        }
+        impl_->wait_for_remote_recovery_completion();
     } catch (...) {
         HANDLE_EXCEPTION_AND_ABORT();
     }
