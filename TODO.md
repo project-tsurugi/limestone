@@ -474,13 +474,22 @@ clang-tidy は警告 0 件 (99 ファイル)。変更した行のカバレッジ
       メモ (2026-12-25): begin_backup() の検査 (転送の完了の前のバックアップの開始を、遅らせるか、失敗させる) は、
       M1 では入れない。申し送りの文書 (instant-recovery-r6r9-carryover-notes.md) の事項 6 に記録した。M1 では、
       公開ヘッダに制限を書く (8-9-4)。
-- [ ] 8-9-4 公開ヘッダの説明 (wait_for_transfer_completion()、制限を受ける API、get_snapshot()、
+- [x] 8-9-4 公開ヘッダの説明 (wait_for_transfer_completion()、制限を受ける API、get_snapshot()、
       shared_snapshot() の契約。4.6 節)。
       上位は、リモートからのリカバリでは wait_for_transfer_completion() を呼び、それが戻るまで、制限を
       受ける API を使わない、と書く。呼ばれなかった場合の動作 (完了の処理は行われる。switch_epoch() は、
       完了まで中で待つ) も書く。
       shutdown() を、ready() と並行に呼んでよいかどうかを決めて、書く (いまは、並行を扱っていない。
       state_、compaction_worker_launcher_、blob_file_garbage_collector_ が、同期なしに読み書きされる)。
+      メモ (2026-12-25): 変えたのは、datastore.h と log_channel.h の説明だけで、動作は変えていない。
+      決めたこと。shutdown() と ready() の並行は、認めない (ヘッダに、ready() の実行中に shutdown() を
+      呼んではならない、と書いた)。認めるには、ready() と shutdown() を排他にして、ready() が途中でやめられる
+      ようにする必要があり、通常の起動の経路を含む、既存のコードの広い変更になる。起動を途中でやめる手段は、
+      プロセスの強制終了でも、結果 (マーカーファイルが残り、ログディレクトリを空にして、やり直す) が
+      変わらない。
+      制限を受ける API として説明を足したもの: log_channel (クラスの説明と begin_session())、
+      acquire_blob_pool()、generate_reference_tag()、get_blob_file()、switch_available_boundary_version()、
+      begin_backup() の 2 つ、restore() の 2 つ。
 - [ ] 8-9-5 結果の同一性と、失敗のテスト (6 節): リモートからのリカバリの後のログディレクトリが、起点と
       同じファイルを持つ。スナップショットファイルが、通常の起動のものと一致する。失敗で、5 つの入口の
       どれかが abort し、マーカーファイルが残り、その後の起動が失敗する。
