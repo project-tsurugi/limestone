@@ -162,6 +162,17 @@ void local_copy_transfer_control::fail_list_files(boost::filesystem::path const&
     list_files_failures_[remote_dir.string()] = std::move(message);
 }
 
+void local_copy_transfer_control::hold_list_files(boost::filesystem::path const& remote_dir) {
+    std::lock_guard<std::mutex> lock{mutex_};
+    held_list_files_.insert(remote_dir.string());
+}
+
+void local_copy_transfer_control::release_list_files(boost::filesystem::path const& remote_dir) {
+    std::lock_guard<std::mutex> lock{mutex_};
+    held_list_files_.erase(remote_dir.string());
+    state_changed_.notify_all();
+}
+
 void local_copy_transfer_control::fail_pull(boost::filesystem::path const& remote_path, std::string message) {
     std::lock_guard<std::mutex> lock{mutex_};
     pull_failures_[remote_path.string()] = std::move(message);
@@ -211,10 +222,17 @@ std::optional<std::string> local_copy_transfer_control::connect_failure() const 
     return connect_failure_;
 }
 
-std::optional<std::string> local_copy_transfer_control::list_files_failure(
-        boost::filesystem::path const& remote_dir) const {
-    std::lock_guard<std::mutex> lock{mutex_};
-    std::map<std::string, std::string>::const_iterator const found = list_files_failures_.find(remote_dir.string());
+std::optional<std::string> local_copy_transfer_control::enter_list_files(
+        boost::filesystem::path const& remote_dir, std::atomic_bool const& disconnected) {
+    std::unique_lock<std::mutex> lock{mutex_};
+    std::string const key = remote_dir.string();
+    state_changed_.wait(lock, [this, &key, &disconnected] {
+        return held_list_files_.count(key) == 0 || disconnected.load();
+    });
+    if (disconnected.load()) {
+        return "disconnected during listing: " + key;
+    }
+    std::map<std::string, std::string>::const_iterator const found = list_files_failures_.find(key);
     if (found == list_files_failures_.end()) {
         return std::nullopt;
     }
@@ -306,7 +324,7 @@ startup_file_transfer_client_base::operation_result local_copy_startup_file_tran
         entries_callback_type const& callback) {
     std::optional<std::string> failure = check_usable();
     if (! failure) {
-        failure = control_.list_files_failure(remote_dir);
+        failure = control_.enter_list_files(remote_dir, disconnected_);
     }
     if (failure) {
         return {false, *failure};

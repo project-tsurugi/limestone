@@ -18,6 +18,7 @@
 #include <limestone/api/blob_id_type.h>
 #include <boost/filesystem.hpp>
 #include <condition_variable>
+#include <functional>
 #include <future>
 #include <mutex>
 #include <thread>
@@ -231,6 +232,15 @@ protected:
     void set_file_operations(std::unique_ptr<file_operations> file_ops);
 
     /**
+     * @brief Sets a function that wait_for_blob_file_scan() calls after it finds that the scan has not completed
+     * and before it starts waiting.
+     * @param hook the function to call. It must be set before the scans are started
+     *
+     * Note that this function is intended for testing purposes.
+     */
+    void set_on_blob_file_scan_wait_for_test(std::function<void()> hook) noexcept;
+
+    /**
      * @brief Retrieves the list of blob ids that are exempt from garbage collection.
      *
      * @return A constant reference to a container holding the blob ids that are exempt from garbage collection.
@@ -252,6 +262,7 @@ private:
     // --- Blob File Scanning Process Fields ---
     std::thread blob_file_scan_thread_;             ///< Background thread for scanning the BLOB directory.
     std::condition_variable blob_file_scan_cv_;     ///< Condition variable to signal blob scan completion.
+    std::function<void()> on_blob_file_scan_wait_for_test_{};   ///< For tests. Called right before waiting for the blob scan completion.
 
     // --- Snapshot Scanning Process Fields ---
     std::thread snapshot_scan_thread_;              ///< Background thread for scanning snapshots.

@@ -28,6 +28,7 @@
 #include <functional>
 #include <algorithm>
 #include <mutex>
+#include <pthread.h>
 #include <openssl/hmac.h>
 #include <openssl/rand.h>
 #include <openssl/evp.h>
@@ -52,7 +53,13 @@
 #include <rdma/rdma_handshake_payload.h>
 #include <rdma/rdma_receive_event.h>
 #include <log_channel_impl.h>
+#include <internal.h>
 #include <manifest.h>
+#include <locator/locator.h>
+#include <locator/locator_format.h>
+#include <region_allocator.h>
+#include <remote_recovery/remote_recovery_marker.h>
+#include <remote_recovery/transfer_target.h>
 
 namespace limestone::api {
 
@@ -1110,6 +1117,393 @@ blob_reference_tag_type datastore_impl::generate_reference_tag(
     std::memcpy(&tag, md.data(), sizeof(blob_reference_tag_type));
 
     return tag;
+}
+
+limestone::internal::logdir_file_registry& datastore_impl::file_registry() noexcept {
+    return file_registry_;
+}
+
+void datastore_impl::acquire_manifest_lock(boost::filesystem::path const& location) {
+    // acquire lock for manifest file
+    fd_for_flock_ = internal::manifest::acquire_lock(location);
+    if (fd_for_flock_ == -1) {
+        // Saved first: the following steps (building the string, writing the log) may change errno
+        int const lock_errno = errno;
+        if (lock_errno == EWOULDBLOCK) {
+            std::string err_msg = "another process is using the log directory: " + location.string();
+            LOG(FATAL) << "/:limestone:config:datastore " << err_msg;
+            throw limestone_exception(exception_type::initialization_failure, err_msg);
+        }
+        std::string err_msg = "failed to acquire lock for manifest in directory: " + location.string()
+            + ": " + std::strerror(lock_errno);  // NOLINT(concurrency-mt-unsafe)
+        LOG(FATAL) << "/:limestone:config:datastore " << err_msg;
+        throw limestone_io_exception(exception_type::initialization_failure, err_msg, lock_errno);
+    }
+}
+
+void datastore_impl::release_manifest_lock() noexcept {
+    if (fd_for_flock_ != -1) {
+        if (::close(fd_for_flock_) == -1) {
+            VLOG(log_error) << "Failed to close lock file descriptor: " << strerror(errno);
+        } else {
+            fd_for_flock_ = -1;
+        }
+    }
+}
+
+void datastore_impl::create_log_directory(boost::filesystem::path const& location) const {
+    boost::system::error_code error;
+    const bool result_mkdir = boost::filesystem::create_directory(location, error);
+    if (!result_mkdir || error) {
+        LOG_AND_THROW_IO_EXCEPTION("fail to create directory: " + location.string(), error);
+    }
+    // persist the name of the created directory. location.parent_path() is empty for a relative location of
+    // one element such as "data" and is the location itself for "data/", so the created directory is made
+    // canonical and its trailing separators are removed before taking the parent
+    boost::filesystem::path created = boost::filesystem::canonical(location, error);
+    if (error) {
+        LOG_AND_THROW_IO_EXCEPTION("fail to resolve the created directory: " + location.string(), error);
+    }
+    internal::remove_trailing_dir_separators(created);
+    if (file_ops().fsync_directory(created.parent_path()) != 0) {
+        LOG_AND_THROW_IO_EXCEPTION("fail to fsync the parent directory of " + created.string(), errno);
+    }
+}
+
+void datastore_impl::create_blob_directories(boost::filesystem::path const& location) {
+    boost::system::error_code error;
+    initialize_blob_file_resolver(location);
+    auto blob_root = blob_file_resolver().get_blob_root();
+    const bool blob_root_exists = boost::filesystem::exists(blob_root, error);
+    if (!blob_root_exists || error) {
+        const bool result_mkdir = boost::filesystem::create_directories(blob_root, error);
+        if (!result_mkdir || error) {
+            LOG_AND_THROW_IO_EXCEPTION("fail to create directory: " + blob_root.string(), error);
+        }
+        // persist the name of the created directory (blob_root is right under the location)
+        if (file_ops().fsync_directory(blob_root.parent_path()) != 0) {
+            LOG_AND_THROW_IO_EXCEPTION("fail to fsync the parent directory of " + blob_root.string(), errno);
+        }
+    }
+    // create the subdirectories for the BLOB files here and synchronize their parent once. Creating one when the
+    // first BLOB is registered or received lets another thread see it before its parent is synchronized, and
+    // return as if the name were persisted
+    bool subdirectory_created = false;
+    for (const boost::filesystem::path& subdirectory : blob_file_resolver().get_subdirectories()) {
+        if (boost::filesystem::exists(subdirectory, error)) {
+            continue;
+        }
+        if (!boost::filesystem::create_directory(subdirectory, error) || error) {
+            LOG_AND_THROW_IO_EXCEPTION("fail to create directory: " + subdirectory.string(), error);
+        }
+        subdirectory_created = true;
+    }
+    if (subdirectory_created && file_ops().fsync_directory(blob_root) != 0) {
+        LOG_AND_THROW_IO_EXCEPTION("fail to fsync the blob directory: " + blob_root.string(), errno);
+    }
+}
+
+bool datastore_impl::is_remote_recovery() const noexcept {
+    return log_transfer_mode_result_.mode == internal::log_transfer_mode::remote_recovery_rdma;
+}
+
+limestone::internal::startup_file_transfer_settings_parse_result const&
+datastore_impl::get_startup_file_transfer_settings_result() const noexcept {
+    return startup_file_transfer_settings_result_;
+}
+
+void datastore_impl::remove_blob_list_file(boost::filesystem::path const& location) const {
+    const boost::filesystem::path blob_root = limestone::internal::blob_file_resolver(location).get_blob_root();
+    const boost::filesystem::path list_file =
+        blob_root / std::string(limestone::internal::remote_recovery::blob_list_file_name);
+    boost::system::error_code error{};
+    const bool removed = boost::filesystem::remove(list_file, error);
+    if (error) {
+        LOG_AND_THROW_IO_EXCEPTION("fail to remove the list file of the BLOB files: " + list_file.string(), error);
+    }
+    if (removed && file_ops().fsync_directory(blob_root) != 0) {
+        LOG_AND_THROW_IO_EXCEPTION("fail to fsync the blob directory: " + blob_root.string(), errno);
+    }
+}
+
+std::vector<limestone::internal::remote_file_entry> datastore_impl::begin_remote_recovery(
+    boost::filesystem::path const& location) {
+    remote_recovery_completion_->begin();
+
+    // verify that the log directory does not exist or is empty. The existing files are neither overwritten nor
+    // mixed with the transferred files
+    boost::system::error_code error{};
+    const bool location_exists = boost::filesystem::exists(location, error);
+    if (error && error != boost::system::errc::no_such_file_or_directory) {
+        LOG_AND_THROW_IO_EXCEPTION("fail to check the existence of the log directory: " + location.string(), error);
+    }
+    if (location_exists) {
+        const bool location_empty = boost::filesystem::is_empty(location, error);
+        if (error) {
+            LOG_AND_THROW_IO_EXCEPTION("fail to check that the log directory is empty: " + location.string(), error);
+        }
+        if (! location_empty) {
+            LOG_AND_THROW_EXCEPTION("the log directory must be empty or absent to start with the remote recovery: "
+                                    + location.string());
+        }
+    } else {
+        create_log_directory(location);
+    }
+
+    // create the marker file before the first transfer. From here until the lock (flock) is acquired, the marker
+    // file is the only sign that the log directory is in use
+    limestone::internal::remote_recovery_marker::create(location, file_ops());
+
+    // create the place for the list file of the BLOB files and the BLOB files before the transfer
+    create_blob_directories(location);
+
+    remote_recovery_ = std::make_unique<limestone::internal::remote_recovery>(
+        create_startup_file_transfer_client(location, startup_file_transfer_settings_result_.settings), location,
+        file_ops(), file_registry_);
+    remote_recovery_->connect();
+
+    std::vector<limestone::internal::remote_file_entry> root_entries = remote_recovery_->list_root_files();
+    const limestone::internal::control_file_selection selection =
+        limestone::internal::select_control_files(root_entries);
+    if (! selection.ok) {
+        LOG_AND_THROW_EXCEPTION("fail to select the control files: " + selection.error_message);
+    }
+    remote_recovery_->pull_control_files(selection.control_files);
+
+    // the manifest file has arrived, so the lock (flock) can be acquired. Acquire it before the background
+    // threads are started
+    acquire_manifest_lock(location);
+    verify_remote_manifest(location);
+    return root_entries;
+}
+
+void datastore_impl::verify_remote_manifest(boost::filesystem::path const& location) const {
+    const boost::filesystem::path manifest_path = location / std::string(internal::manifest::file_name);
+    const boost::optional<internal::manifest> received =
+        internal::manifest::load_manifest_from_path(manifest_path, file_ops());
+    if (! received) {
+        LOG_AND_THROW_EXCEPTION("the manifest file received from the source server cannot be read: "
+                                + manifest_path.string());
+    }
+    // the format version is not migrated. If it does not match, the startup fails
+    const int version = received->get_persistent_format_version();
+    if (version != internal::manifest::default_persistent_format_version) {
+        LOG_AND_THROW_EXCEPTION("the persistent format version of the source server does not match: version "
+                                + std::to_string(version) + ", this server requires version "
+                                + std::to_string(internal::manifest::default_persistent_format_version));
+    }
+}
+
+void datastore_impl::start_remote_transfers(
+    boost::filesystem::path const& location,
+    std::vector<limestone::internal::remote_file_entry> const& root_entries,
+    limestone::internal::compaction_catalog const& catalog) {
+    // at most one compacted WAL file may be registered. The name of the current compacted WAL file is taken from
+    // the first record
+    if (catalog.get_compacted_files().size() > 1) {
+        LOG_AND_THROW_EXCEPTION("compaction catalog is inconsistent: multiple compacted files are recorded, "
+                                "log directory: " + location.string());
+    }
+    const limestone::internal::transfer_targets targets =
+        limestone::internal::determine_transfer_targets(root_entries, catalog);
+    if (! targets.ok) {
+        LOG_AND_THROW_EXCEPTION("fail to determine the files to transfer: " + targets.error_message);
+    }
+    for (limestone::internal::remote_file_entry const& entry : targets.unclassified_files) {
+        LOG_LP(INFO) << "the file is not transferred because its name matches none of the kinds: "
+                     << entry.path.string();
+    }
+
+    // the free space is measured only once, at this point where the files to transfer are determined
+    boost::system::error_code error{};
+    const boost::filesystem::space_info space = boost::filesystem::space(location, error);
+    if (error) {
+        LOG_AND_THROW_IO_EXCEPTION("fail to get the free space of the log directory: " + location.string(), error);
+    }
+    const limestone::internal::free_space_check_result space_check =
+        limestone::internal::check_free_space(space.available, targets.total_size);
+    if (! space_check.ok) {
+        LOG_AND_THROW_EXCEPTION("fail to check the free space: " + space_check.error_message);
+    }
+
+    // the background threads are started after all the checks that may fail. The listing of the blob directory
+    // is started before the pulls, because the pull threads read the list file of the BLOB files
+    if (! targets.compacted_files.empty()) {
+        remote_compacted_file_size_ = targets.compacted_files.front().size;
+    }
+    remote_recovery_->start_blob_listing();
+    remote_recovery_->start_pulls(targets, space_check.blob_capacity);
+}
+
+void datastore_impl::wait_for_files_required_by_cursors(boost::filesystem::path const& location) {
+    if (! remote_recovery_->wait_for_locator_files()) {
+        LOG_AND_THROW_EXCEPTION(remote_transfer_cancellation_message());
+    }
+    const std::optional<std::string> compacted_file_name = get_current_compacted_file_name();
+    if (! compacted_file_name.has_value() || ! remote_compacted_file_size_.has_value()) {
+        return;
+    }
+
+    // read the locator files of the snapshot file and the compacted WAL file, to determine which is the primary
+    // file
+    const boost::filesystem::path snapshot_file =
+        location / std::string(limestone::api::snapshot::subdirectory_name_)
+        / std::string(limestone::api::snapshot::file_name_);
+    boost::system::error_code error{};
+    const boost::uintmax_t snapshot_size = boost::filesystem::file_size(snapshot_file, error);
+    if (error) {
+        LOG_AND_THROW_IO_EXCEPTION("cannot get the size of the file: " + snapshot_file.string(), error);
+    }
+    const limestone::internal::locator snapshot_locator{
+        limestone::internal::locator_format::locator_file_path(snapshot_file),
+        static_cast<std::uint64_t>(snapshot_size)};
+    const limestone::internal::locator compacted_locator{
+        limestone::internal::locator_format::locator_file_path(location / *compacted_file_name),
+        *remote_compacted_file_size_};
+    if (limestone::internal::region_allocator::compacted_file_is_primary(snapshot_locator, compacted_locator)) {
+        // the cursors can read the compacted WAL file in order as it arrives, so do not wait for its pull to
+        // complete
+        return;
+    }
+    // if the snapshot file is the primary file, the cursors find the boundaries of the regions by a binary search
+    // on the compacted WAL file. This binary search assumes that the whole file is accessible, so wait for the
+    // pull to complete
+    if (! remote_recovery_->wait_for_compacted_files()) {
+        LOG_AND_THROW_EXCEPTION(remote_transfer_cancellation_message());
+    }
+}
+
+std::string datastore_impl::remote_transfer_cancellation_message() const {
+    const std::optional<limestone::internal::transfer_failure> failure = remote_recovery_->failure();
+    if (! failure.has_value()) {
+        // the transfer is cancelled only by a failure or by a stop request. With no failure recorded, it was
+        // cancelled by a stop request
+        return "the transfer of the remote recovery was cancelled by a stop request";
+    }
+    std::string message = "the transfer of the remote recovery failed: operation: " + failure->operation;
+    if (! failure->target.empty()) {
+        message += ", target: " + failure->target.string();
+    }
+    message += ", cause: " + failure->cause;
+    return message;
+}
+
+std::optional<limestone::internal::compacted_file_transfer> datastore_impl::get_compacted_file_transfer() const {
+    if (! remote_recovery_ || ! remote_compacted_file_size_.has_value()) {
+        return std::nullopt;
+    }
+    // both remote_recovery and the function passed to the cursors hold the state. It is shared by shared_ptr, and
+    // released when both are gone
+    std::shared_ptr<std::atomic<limestone::internal::file_write_state>> state =
+        remote_recovery_->compacted_file_state();
+    if (state->load() == limestone::internal::file_write_state::written) {
+        // a file that has been written can be read as a normal file
+        return std::nullopt;
+    }
+    return limestone::internal::compacted_file_transfer{[state]() { return state->load(); },
+                                                        *remote_compacted_file_size_};
+}
+
+void datastore_impl::start_remote_recovery_completion(boost::filesystem::path const& location,
+                                                      blob_gc_startup_scan const& scan) {
+    remote_recovery_completion_thread_ =
+        std::thread(&datastore_impl::run_remote_recovery_completion, this, location, scan);
+}
+
+void datastore_impl::run_remote_recovery_completion(boost::filesystem::path const& location,
+                                                    blob_gc_startup_scan const& scan) noexcept {
+    pthread_setname_np(pthread_self(), "lstone_rr_done");
+    // no exception leaves this thread. A failure is recorded in the state of the completion, and the waiting side
+    // (a thread the upper layer called on) turns it into an exception
+
+    // a cancellation of the transfer is not treated as an error here. If a failure of a pull caused it, the thread
+    // that failed has already written an ERROR log there. If a stop request caused it, it is not an error
+    if (! remote_recovery_->wait_until_finished()) {
+        std::string const message = remote_transfer_cancellation_message();
+        LOG_LP(INFO) << "the remote recovery ends without completing: " << message;
+        remote_recovery_completion_->fail(message);
+        return;
+    }
+    try {
+        complete_remote_recovery(location, scan);
+    } catch (std::exception const& e) {
+        LOG_LP(ERROR) << "The completion of the remote recovery failed: " << e.what();
+        remote_recovery_completion_->fail(e.what());
+        return;
+    } catch (...) {
+        LOG_LP(ERROR) << "The completion of the remote recovery failed: unknown exception";
+        remote_recovery_completion_->fail("unknown exception");
+        return;
+    }
+    remote_recovery_completion_->complete();
+    LOG_LP(INFO) << "the remote recovery has completed";
+}
+
+void datastore_impl::complete_remote_recovery(boost::filesystem::path const& location,
+                                              blob_gc_startup_scan const& scan) {
+    remote_recovery_->disconnect();
+    // close the list file before removing it. Removing it while it is open removes only its name, and its space is
+    // not released until it is closed
+    remote_recovery_->close_blob_list_file();
+    remove_blob_list_file(location);
+
+    // fsync the directories that contain the received files. pull() fsyncs the content of a file but not its
+    // parent directory. Without the fsync here, a received file may be missing from its directory after a power
+    // failure. The files other than the BLOB files arrive directly under the log directory. The BLOB files arrive
+    // in the subdirectories of the blob directory, all of which were created before the transfer
+    if (file_ops().fsync_directory(location) != 0) {
+        LOG_AND_THROW_IO_EXCEPTION("fail to fsync directory: " + location.string(), errno);
+    }
+    for (const boost::filesystem::path& subdirectory : blob_file_resolver().get_subdirectories()) {
+        if (file_ops().fsync_directory(subdirectory) != 0) {
+            LOG_AND_THROW_IO_EXCEPTION("fail to fsync directory: " + subdirectory.string(), errno);
+        }
+    }
+
+    // remove the marker file after the fsync of the directories above. If it were removed first, a power failure
+    // could leave a log directory that lacks some files and has no marker file
+    limestone::internal::remote_recovery_marker::remove(location, file_ops());
+
+    // start here the scans of the BLOB file GC, which a normal startup starts in ready()
+    if (scan.enabled) {
+        scan.collector->scan_blob_files(scan.boundary);
+        scan.collector->scan_snapshot(scan.snapshot_file, scan.compacted_file);
+    } else {
+        LOG_LP(INFO) << "the BLOB file GC at startup is disabled";
+    }
+
+    // if the snapshot and the cursors have already been destroyed, the compaction worker thread starts here
+    compaction_worker_launcher_->release();
+}
+
+void datastore_impl::wait_for_remote_recovery_completion() {
+    const std::optional<std::string> failure_cause = remote_recovery_completion_->wait();
+    if (failure_cause.has_value()) {
+        LOG_AND_THROW_EXCEPTION("the remote recovery did not complete: " + failure_cause.value());
+    }
+}
+
+std::shared_ptr<limestone::internal::remote_recovery_completion> datastore_impl::get_remote_recovery_completion()
+    const noexcept {
+    return remote_recovery_completion_;
+}
+
+void datastore_impl::stop_remote_recovery() {
+    if (remote_recovery_) {
+        remote_recovery_->stop();
+    }
+    // after stop(), the transfer has either completed or been cancelled, so the thread that processes the
+    // completion is no longer waiting for the transfer
+    if (remote_recovery_completion_thread_.joinable()) {
+        remote_recovery_completion_thread_.join();
+    }
+    // if it is stopped before the thread that processes the completion is started (before ready()), the failure
+    // is recorded here. It changes nothing if the completion or a failure has been recorded
+    remote_recovery_completion_->fail("the remote recovery was stopped before it completed");
+}
+
+limestone::internal::remote_recovery* datastore_impl::get_remote_recovery() const noexcept {
+    return remote_recovery_.get();
 }
 
 void datastore_impl::initialize_blob_file_resolver(boost::filesystem::path const& location) {

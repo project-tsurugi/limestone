@@ -15,10 +15,14 @@
  */
 #include <gtest/gtest.h>
 #include <boost/filesystem.hpp>
+#include <atomic>
+#include <chrono>
 #include <fstream>
+#include <future>
 #include <sstream>
 #include <iomanip>
 #include <cstdlib> 
+#include <thread>
 #include "test_root.h"
 #include "log_entry/log_entry.h"
 #include "blob_file_garbage_collector.h"
@@ -42,6 +46,7 @@ public:
     using blob_file_garbage_collector::wait_for_cleanup;
     using blob_file_garbage_collector::wait_for_scan_snapshot;
     using blob_file_garbage_collector::set_file_operations;
+    using blob_file_garbage_collector::set_on_blob_file_scan_wait_for_test;
     using blob_file_garbage_collector::get_blob_file_list;
     using blob_file_garbage_collector::get_gc_exempt_blob_list;
     using blob_file_garbage_collector::finalize_scan_and_cleanup;
@@ -515,6 +520,45 @@ TEST_F(blob_file_garbage_collector_test, full_process_test) {
     EXPECT_TRUE(boost::filesystem::exists(file200));
     EXPECT_FALSE(boost::filesystem::exists(file300));
     EXPECT_TRUE(boost::filesystem::exists(file400));
+}
+
+// Even if the scan of the BLOB files completes after the cleanup thread finds that the scan has not completed and
+// before it starts waiting, the cleanup thread does not miss the notification of the completion, and the GC
+// completes
+TEST_F(blob_file_garbage_collector_test, cleanup_completes_if_the_blob_scan_completes_right_before_the_wait) {
+    std::promise<void> hook_reached{};
+    std::promise<void> hook_released{};
+    std::atomic_bool first_call{true};
+    gc_->set_on_blob_file_scan_wait_for_test([&hook_reached, &hook_released, &first_call]() {
+        // hold the thread only after the first check
+        if (first_call.exchange(false)) {
+            hook_reached.set_value();
+            hook_released.get_future().wait();
+        }
+    });
+
+    // complete the snapshot side first. The cleanup thread starts, and is held right before it waits for the
+    // completion of the scan of the BLOB files
+    gc_->start_add_gc_exempt_blob_ids();
+    gc_->finalize_add_gc_exempt_blob_ids();
+    ASSERT_EQ(hook_reached.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+    // run the scan of the BLOB files from the start to the end while the cleanup thread is held. The scan thread
+    // goes on to the notification of the completion (it waits before the notification if the notification takes
+    // the mutex)
+    gc_->scan_blob_files(1000);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    hook_released.set_value();
+
+    std::chrono::steady_clock::time_point const deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (gc_->is_active() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_FALSE(gc_->is_active());
+
+    // the function set above refers to the variables of this test, so end the threads here
+    gc_->shutdown();
 }
 
 // Test: When compacted_path does not exist, scan_snapshot processes snapshot_path and reads expected data.

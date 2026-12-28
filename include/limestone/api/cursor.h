@@ -52,8 +52,12 @@ public:
 
     /**
      * @brief change the current cursor to point to the next entry
+     * @details If the datastore was started with the remote recovery and there is no next entry, this function
+     * waits until the transfer of the files and the processing of its completion end, and then returns false.
      * @attention this function is not thread-safe.
-     * @exception limestone_exception if an error occurs while reading the log entry
+     * @exception limestone_exception if an error occurs while reading the log entry, if the transfer, or the
+     * processing of its completion, that it waits for fails, or if datastore::shutdown() is called before the
+     * transfer ends
      * @note Currently, this function does not throw an exception but logs the error and aborts the process.
      *       However, throwing an exception is the intended behavior, and this will be restored in future versions.
      *       Therefore, callers of this API must handle the exception properly as per the original design.

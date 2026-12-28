@@ -16,7 +16,14 @@
 
 #include <gtest/gtest.h>
 #include <boost/filesystem.hpp>
+#include <chrono>
+#include <cstddef>
+#include <future>
+#include <memory>
+#include <string>
 #include "cursor_impl.h"
+#include "limestone/api/limestone_exception.h"
+#include "remote_recovery/remote_recovery_completion.h"
 
 
 #include "test_root.h"
@@ -279,7 +286,7 @@ TEST_F(cursor_impl_test, create_cursor_snapshot_only_clear_storage_filtering) {
     clear_storage[1] = limestone::api::write_version_type(1, 1);
 
     // Use the static create_cursor method to create a cursor instance with snapshot file only.
-    auto cursor_ptr = limestone::internal::cursor_impl::create_cursor(snapshot_file, clear_storage, {});
+    auto cursor_ptr = limestone::internal::cursor_impl::create_cursor(snapshot_file, clear_storage, {}, {});
 
     // Expect that the cursor returns a valid entry.
     ASSERT_TRUE(cursor_ptr->next()) << "Should read a valid entry after filtering.";
@@ -306,7 +313,7 @@ TEST_F(cursor_impl_test, create_cursor_snapshot_and_compacted_clear_storage_filt
     clear_storage[1] = limestone::api::write_version_type(1, 1);
 
     // Use the static create_cursor method that accepts both snapshot and compacted files.
-    auto cursor_ptr = limestone::internal::cursor_impl::create_cursor(snapshot_file, compacted_file, clear_storage, {});
+    auto cursor_ptr = limestone::internal::cursor_impl::create_cursor(snapshot_file, compacted_file, clear_storage, {}, {});
 
     // Expect that the cursor returns a valid entry (which should be the one with key "key2").
     ASSERT_TRUE(cursor_ptr->next()) << "Should read a valid entry from combined files after filtering.";
@@ -733,6 +740,59 @@ TEST_F(cursor_impl_test, snapshot_remove_entry_overrides_compacted_normal) {
     cursor_impl_testable cursor(snapshot_file, compacted_file);
 
     EXPECT_FALSE(cursor.next()) << "remove_entry in snapshot should override compacted normal_entry";
+}
+
+// After a cursor with the state of the completion of the remote recovery set has returned all the entries, next()
+// does not return until the state becomes completed. When it does, next() returns false
+TEST_F(cursor_impl_test, next_waits_for_the_remote_recovery_completion_at_the_end) {
+    create_log_file("snapshot_waiting", entry_maker_.get_default_entries());
+    boost::filesystem::path const snapshot_file = boost::filesystem::path(location) / "snapshot_waiting";
+    std::shared_ptr<limestone::internal::remote_recovery_completion> const completion =
+        std::make_shared<limestone::internal::remote_recovery_completion>();
+    completion->begin();
+    cursor_impl_testable cursor(snapshot_file);
+    cursor.set_remote_recovery_completion(completion);
+
+    std::future<std::size_t> read = std::async(std::launch::async, [&cursor] {
+        std::size_t count = 0;
+        while (cursor.next()) {
+            ++count;
+        }
+        return count;
+    });
+    // what is verified is that reading all the entries does not finish. It is not verified directly that the
+    // reading is stopped in next() at the end (the file is local, so there is no other place to stop)
+    EXPECT_EQ(read.wait_for(std::chrono::milliseconds{100}), std::future_status::timeout);
+
+    completion->complete();
+
+    ASSERT_EQ(read.wait_for(std::chrono::seconds{10}), std::future_status::ready);
+    EXPECT_EQ(read.get(), 2U);
+    // a call after the completion does not wait
+    EXPECT_FALSE(cursor.next());
+}
+
+// If the remote recovery has failed, next() throws an exception that carries the cause of the failure, after it
+// has returned all the entries
+TEST_F(cursor_impl_test, next_throws_at_the_end_if_the_remote_recovery_failed) {
+    create_log_file("snapshot_failing", entry_maker_.get_default_entries());
+    boost::filesystem::path const snapshot_file = boost::filesystem::path(location) / "snapshot_failing";
+    std::shared_ptr<limestone::internal::remote_recovery_completion> const completion =
+        std::make_shared<limestone::internal::remote_recovery_completion>();
+    completion->begin();
+    completion->fail("injected failure");
+    cursor_impl_testable cursor(snapshot_file);
+    cursor.set_remote_recovery_completion(completion);
+
+    EXPECT_TRUE(cursor.next());
+    EXPECT_TRUE(cursor.next());
+    try {
+        cursor.next();
+        FAIL() << "next() did not throw";
+    } catch (limestone::api::limestone_exception const& e) {
+        std::string const message = e.what();
+        EXPECT_NE(message.find("injected failure"), std::string::npos) << message;
+    }
 }
 
 }  // namespace limestone::testing

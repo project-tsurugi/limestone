@@ -110,6 +110,8 @@ public:
      * @param from the location of the log files backuped
      * @attention this function is not thread-safe.
      * @return status indicating whether the process ends successfully or not
+     * @attention if the datastore was started with the remote recovery, this function and the other overload
+     * must not be called until wait_for_transfer_completion() returns.
      */
     status restore(std::string_view from, bool keep_backup) const noexcept;
 
@@ -126,6 +128,10 @@ public:
     /**
      * @brief transition this object to an operational state
      * @details after this method is called, create_channel() can be invoked.
+     * If the datastore was started with the remote recovery, this function returns when the snapshot can start
+     * being read. The transfer of the files continues after it returns. The caller must call
+     * wait_for_transfer_completion() after this function. Some functions must not be used until it returns (see
+     * the description of each function).
      * @exception limestone_io_exception Thrown if an I/O error occurs.
      * @note Currently, this function does not throw an exception but logs the error and aborts the process.
      *       However, throwing an exception is the intended behavior, and this will be restored in future versions.
@@ -135,9 +141,32 @@ public:
     void ready();
 
     /**
+     * @brief Waits until the transfer of all the files of the remote recovery, and the processing of its
+     * completion after that, end.
+     * @details If the datastore was started with the remote recovery, the caller must call this function after
+     * ready(), and before using the functions that must not be used until this function returns (see the
+     * description of each function). The snapshot can be read before this function is called. It returns at once
+     * if the transfer and the processing of its completion have ended.
+     * The completion is processed even if this function is not called.
+     * If the datastore was not started with the remote recovery, it returns without doing anything.
+     * @exception limestone_exception if the transfer, or the processing of its completion, fails, or if shutdown()
+     * is called before the transfer ends
+     * @note Currently, this function does not throw an exception but logs the error and aborts the process.
+     *       However, throwing an exception is the intended behavior, and this will be restored in future versions.
+     *       Therefore, callers of this API must handle the exception properly as per the original design.
+     * @attention this function is thread-safe.
+     * @attention if the datastore was started with the remote recovery and this function is called before ready(),
+     * it logs the error and aborts the process.
+     */
+    void wait_for_transfer_completion();
+
+    /**
      * @brief provides a pointer of the snapshot object
      * @details snapshot used is location_ / snapshot::subdirectory_name_ / snapshot::file_name_
      * @return the reference to the object associated with the latest available snapshot
+     * @attention the caller must obtain a snapshot after ready() and, when it has finished reading it, destroy
+     * the snapshot and all the cursors obtained from it. The online compaction starts working after they are
+     * destroyed.
      */
     std::unique_ptr<snapshot> get_snapshot() const;
 
@@ -145,6 +174,9 @@ public:
      * @brief provides a shared pointer of the snapshot object
      * @details snapshot is location_ / snapshot::subdirectory_name_ / snapshot::file_name_
      * @return a shared pointer to the object associated with the latest available snapshot
+     * @attention the caller must obtain a snapshot after ready() and, when it has finished reading it, destroy
+     * the snapshot and all the cursors obtained from it. The online compaction starts working after they are
+     * destroyed.
      */
     std::shared_ptr<snapshot> shared_snapshot() const;
 
@@ -213,6 +245,11 @@ public:
      * @brief prohibits new persistent sessions from starting thereafter
      * @detail move to the stop preparation state.
      * @return the future of void, which allows get() after the transition to the stop preparation state.
+     * @attention this function must not be called while ready() is running.
+     * @attention if the datastore was started with the remote recovery and this function is called before the
+     * transfer of the files ends, the remote recovery fails. The calls of wait_for_transfer_completion(), and the
+     * calls of cursor::next() that have reached the end, fail, both the ones that are waiting and the ones made
+     * after that.
      */
     std::future<void> shutdown() noexcept;
 
@@ -224,6 +261,8 @@ public:
      *       However, throwing an exception is the intended behavior, and this will be restored in future versions.
      *       Therefore, callers of this API must handle the exception properly as per the original design.
      * @return a reference to the backup object.
+     * @attention if the datastore was started with the remote recovery, this function must not be called until
+     * wait_for_transfer_completion() returns.
      */
     backup& begin_backup();
 
@@ -236,6 +275,8 @@ public:
      *       However, throwing an exception is the intended behavior, and this will be restored in future versions.
      *       Therefore, callers of this API must handle the exception properly as per the original design.
      * @return a reference to the backup_detail object.
+     * @attention if the datastore was started with the remote recovery, this function must not be called until
+     * wait_for_transfer_completion() returns.
      */
     std::unique_ptr<backup_detail> begin_backup(backup_type btype);
 
@@ -261,6 +302,8 @@ public:
      * @see blob_pool::release()
      * @attention the returned BLOB pool must be released by the blob_pool::release() after the usage, or it may cause leaks of BLOB data.
      * @attention Undefined behavior if using pool after destroying this datastore.
+     * @attention if the datastore was started with the remote recovery, this function must not be called until
+     * wait_for_transfer_completion() returns.
      */
     [[nodiscard]] std::unique_ptr<blob_pool> acquire_blob_pool();
 
@@ -275,6 +318,8 @@ public:
      *         - Resource exhaustion (e.g., out of memory)
      *         - Other unexpected internal errors
      * @note No validation is performed for blob_id or transaction_id values; any value is accepted.
+     * @attention if the datastore was started with the remote recovery, this function must not be called until
+     * wait_for_transfer_completion() returns.
      */
     [[nodiscard]] blob_reference_tag_type generate_reference_tag(
             blob_id_type blob_id,
@@ -288,6 +333,8 @@ public:
      *   that is, the BLOB file has not been registered or has already been removed.
      * @attention the returned BLOB file is only effective
      *    during the transaction that has provided the corresponded BLOB reference.
+     * @attention if the datastore was started with the remote recovery, this function must not be called until
+     * wait_for_transfer_completion() returns.
      */
     [[nodiscard]] blob_file get_blob_file(blob_id_type reference);
 
@@ -302,6 +349,8 @@ public:
      * @attention this function should be called after the ready() is called.
      * @see switch_safe_snapshot()
      * @note the specified version must be smaller than or equal to the version that was told by the switch_safe_snapshot().
+     * @attention if the datastore was started with the remote recovery, this function must not be called until
+     * wait_for_transfer_completion() returns.
      */
     void switch_available_boundary_version(write_version_type version);
 
@@ -379,7 +428,7 @@ protected:  // for tests
     auto epoch_id_record_finished_for_tests() const noexcept { return epoch_id_record_finished_.load(); }
     auto epoch_id_switched_for_tests() const noexcept { return epoch_id_switched_.load(); }
     auto next_blob_id_for_tests() const noexcept { return next_blob_id_.load(); }
-    auto& files_for_tests() const noexcept { return files_; }
+    const std::set<boost::filesystem::path>& files_for_tests() const noexcept;
     void rotate_epoch_file_for_tests() { rotate_epoch_file(); }
     void set_next_blob_id_for_tests(blob_id_type next_blob_id) noexcept { next_blob_id_.store(next_blob_id); }
     std::set<blob_id_type> get_persistent_blob_ids_for_tests() noexcept {
@@ -500,13 +549,6 @@ private:
      */
     void run_online_compaction(limestone::internal::compaction_trigger trigger);
 
-    // used for backup
-    //   (old) full backup :   target is entire <files_>
-    //   (new/prusik) backup : target is rotated files, i.e. <files_> minus active log files
-    std::set<boost::filesystem::path> files_{};
-
-    std::mutex mtx_files_{};
-
     int recover_max_parallelism_{};
 
     std::mutex mtx_epoch_file_{};
@@ -514,13 +556,6 @@ private:
     std::mutex mtx_epoch_persistent_callback_{};
 
     state state_{};
-
-    void add_file(const boost::filesystem::path& file) noexcept;
-
-    // opposite of add_file
-    void subtract_file(const boost::filesystem::path& file);
-
-    std::set<boost::filesystem::path> get_files();
 
     epoch_id_type search_max_durable_epock_id() noexcept;
 
@@ -559,9 +594,6 @@ private:
     int64_t current_unix_epoch_in_millis();
 
     std::map<storage_id_type, write_version_type> clear_storage;  
-
-    // File descriptor for file lock (flock) on the manifest file
-    int fd_for_flock_{-1};
 
     
     int epoch_write_counter = 0;

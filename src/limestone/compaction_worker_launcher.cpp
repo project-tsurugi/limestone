@@ -33,6 +33,11 @@ void compaction_worker_launcher::launch() noexcept {
         if (launched_ || closed_) {
             return;
         }
+        if (held_) {
+            // during the hold, only remember that the start was requested. release() starts the thread
+            requested_ = true;
+            return;
+        }
         try {
             start_();
         } catch (const std::exception& e) {
@@ -41,6 +46,26 @@ void compaction_worker_launcher::launch() noexcept {
         }
         launched_ = true;
     }
+}
+
+void compaction_worker_launcher::hold() noexcept {
+    std::scoped_lock<std::mutex> lock(mutex_);
+    held_ = true;
+}
+
+void compaction_worker_launcher::release() noexcept {
+    std::scoped_lock<std::mutex> lock(mutex_);
+    held_ = false;
+    if (! requested_ || launched_ || closed_) {
+        return;
+    }
+    try {
+        start_();
+    } catch (const std::exception& e) {
+        // The caller only ends the hold, and has no means to handle the failure of the start
+        LOG_LP(FATAL) << "failed to start the online compaction worker: " << e.what();
+    }
+    launched_ = true;
 }
 
 void compaction_worker_launcher::close() noexcept {

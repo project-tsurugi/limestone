@@ -21,6 +21,7 @@
 
 #include <atomic>
 #include <boost/filesystem.hpp>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
@@ -30,12 +31,24 @@
 
 #include "compaction_worker_launcher.h"
 #include "locator/locator.h"
+#include "log_entry/file_write_state.h"
+#include "remote_recovery/remote_recovery_completion.h"
 
 namespace limestone::internal {
 
 using limestone::api::cursor;
 using limestone::api::storage_id_type;
 using limestone::api::write_version_type;
+
+/**
+ * @brief What is needed to read the compacted WAL file being transferred.
+ */
+struct compacted_file_transfer {
+    /// the function that returns the state of the compacted WAL file. It must not be empty
+    file_write_state_function state{};
+    /// the size of the file when the transfer completes (bytes). It is not the size on disk during the transfer
+    std::uint64_t final_file_size{};
+};
 
 class snapshot_impl {
 public:
@@ -68,6 +81,26 @@ public:
      */
     void set_use_marker(std::shared_ptr<snapshot_use_marker> marker) noexcept;
 
+    /**
+     * @brief Makes this snapshot read the compacted WAL file as a file being transferred.
+     *
+     * The cursors obtained after this call wait for the positions of the compacted WAL file that have not arrived yet,
+     * and read them once they arrive. The locator file is checked against the size in transfer, not against the size
+     * of the file on disk.
+     * It must be called before the cursors are obtained.
+     * @param transfer what is needed to read the compacted WAL file being transferred
+     */
+    void set_compacted_file_transfer(compacted_file_transfer transfer);
+
+    /**
+     * @brief Sets the state of the completion of the remote recovery.
+     *
+     * It is passed to the cursors obtained after this call. When no entry is left to return, those cursors wait
+     * until the state becomes completed or failed. It must be called before the cursors are obtained.
+     * @param completion the state of the completion of the remote recovery
+     */
+    void set_remote_recovery_completion(std::shared_ptr<remote_recovery_completion> completion) noexcept;
+
 private:
     /**
      * @brief Reads the locator file of the file.
@@ -82,6 +115,11 @@ private:
     std::size_t region_records_;
     std::atomic<bool> partitioned_called_{false};
     std::shared_ptr<snapshot_use_marker> use_marker_{};
+    /// if set, the compacted WAL file is read as a file being transferred
+    std::optional<compacted_file_transfer> compacted_file_transfer_{};
+    /// the state of the completion of the remote recovery, passed to the cursors. If nullptr, the cursors do not
+    /// wait at the end
+    std::shared_ptr<remote_recovery_completion> remote_recovery_completion_{};
 };
 
 } // namespace limestone::internal
