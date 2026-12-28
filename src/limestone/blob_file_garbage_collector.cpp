@@ -100,7 +100,12 @@
         LOG_LP(ERROR) << "Exception in blob_file_garbage_collector::scan_directory: " << e.what();
     }
     state_machine_.complete_blob_scan();
-    blob_file_scan_cv_.notify_all();
+    // notify with mutex_ held. A waiter checks the state and starts waiting while it holds mutex_. A notification
+    // made without mutex_ can arrive between the two, and the waiter misses it
+    {
+        std::scoped_lock<std::mutex> lock(mutex_);
+        blob_file_scan_cv_.notify_all();
+    }
 }
   
  void blob_file_garbage_collector::add_gc_exempt_blob_id(blob_id_type id) {
@@ -181,11 +186,15 @@ void blob_file_garbage_collector::wait_for_blob_file_scan() {
     std::unique_lock<std::mutex> lock(mutex_);
     blob_file_scan_cv_.wait(lock, [this]() {
         blob_file_gc_state state = state_machine_.get_state();
-        return state == blob_file_gc_state::blob_scan_completed_snapshot_not_started ||
+        bool const completed = state == blob_file_gc_state::blob_scan_completed_snapshot_not_started ||
                state == blob_file_gc_state::blob_scan_completed_snapshot_in_progress ||
                state == blob_file_gc_state::cleaning_up ||
                state == blob_file_gc_state::completed ||
                shutdown_requested_.load(std::memory_order_acquire);
+        if (! completed && on_blob_file_scan_wait_for_test_) {
+            on_blob_file_scan_wait_for_test_();
+        }
+        return completed;
     });
 
     VLOG_LP(log_trace) << "Exiting wait_for_blob_file_scan";
@@ -217,6 +226,10 @@ void blob_file_garbage_collector::wait_for_cleanup() {
 
  void blob_file_garbage_collector::set_file_operations(std::unique_ptr<file_operations> file_ops) {
      file_ops_ = std::move(file_ops);
+ }
+
+ void blob_file_garbage_collector::set_on_blob_file_scan_wait_for_test(std::function<void()> hook) noexcept {
+     on_blob_file_scan_wait_for_test_ = std::move(hook);
  }
 
  void blob_file_garbage_collector::shutdown() {
@@ -305,7 +318,10 @@ void blob_file_garbage_collector::scan_snapshot(const boost::filesystem::path &s
         } catch (...) {
             LOG_LP(ERROR) << "Unknown exception in snapshot scan thread.";
         }
-        snapshot_scan_cv_.notify_all();
+        {
+            std::scoped_lock<std::mutex> lock(mutex_);
+            snapshot_scan_cv_.notify_all();
+        }
     });
 }
 
@@ -324,7 +340,10 @@ void blob_file_garbage_collector::finalize_add_gc_exempt_blob_ids() {
     }
     state_machine_.complete_snapshot_scan(blob_file_gc_state_machine::snapshot_scan_mode::external);
     finalize_scan_and_cleanup(); 
-    snapshot_scan_cv_.notify_all();
+    {
+        std::scoped_lock<std::mutex> lock(mutex_);
+        snapshot_scan_cv_.notify_all();
+    }
 }
   
 void blob_file_garbage_collector::wait_for_scan_snapshot() {
