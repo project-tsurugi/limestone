@@ -50,6 +50,12 @@ public:
     /// @brief Makes list_files() for remote_dir fail.
     void fail_list_files(boost::filesystem::path const& remote_dir, std::string message);
 
+    /// @brief Holds list_files() for remote_dir before listing until release_list_files().
+    void hold_list_files(boost::filesystem::path const& remote_dir);
+
+    /// @brief Lets the list_files() held by hold_list_files() proceed.
+    void release_list_files(boost::filesystem::path const& remote_dir);
+
     /// @brief Makes pull() for remote_path fail. The file is not copied.
     void fail_pull(boost::filesystem::path const& remote_path, std::string message);
 
@@ -88,8 +94,15 @@ public:
     /// @brief Returns the message of the failure injected into connect(); std::nullopt if not injected.
     [[nodiscard]] std::optional<std::string> connect_failure() const;
 
-    /// @brief Returns the message of the failure injected into list_files(); std::nullopt if not injected.
-    [[nodiscard]] std::optional<std::string> list_files_failure(boost::filesystem::path const& remote_dir) const;
+    /**
+     * @brief Performs the injected behavior that list_files() does before listing (the hold and the failure).
+     * @param remote_dir The target of list_files().
+     * @param disconnected Flag that becomes true when the client is disconnected. The wait is aborted when it
+     *        becomes true.
+     * @return The message if list_files() must fail; std::nullopt if it may list.
+     */
+    [[nodiscard]] std::optional<std::string> enter_list_files(
+        boost::filesystem::path const& remote_dir, std::atomic_bool const& disconnected);
 
     /**
      * @brief Performs the injected behavior that pull() does before copying (the record of the start, the
@@ -105,7 +118,8 @@ public:
     /// @brief Records a pull() that succeeded.
     void record_completed_pull(boost::filesystem::path const& remote_path);
 
-    /// @brief Wakes up the threads waiting in enter_pull(). Call it after setting the flag of the disconnection.
+    /// @brief Wakes up the threads waiting in enter_pull() and enter_list_files(). Call it after setting the flag
+    ///        of the disconnection.
     void wake_waiters();
 
     [[nodiscard]] std::size_t max_concurrent_pulls() const;
@@ -116,6 +130,7 @@ private:
     std::condition_variable state_changed_{};
     std::optional<std::string> connect_failure_{};
     std::map<std::string, std::string> list_files_failures_{};
+    std::set<std::string> held_list_files_{};
     std::map<std::string, std::string> pull_failures_{};
     std::map<std::string, std::chrono::milliseconds> pull_delays_{};
     std::set<std::string> held_pulls_{};

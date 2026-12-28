@@ -1524,19 +1524,42 @@ TEST_F(datastore_remote_recovery_test, fails_if_the_listing_of_the_log_directory
     EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
 }
 
-// A failure of the listing of the blob directory cancels the transfer. The startup fails at ready() or at
-// wait_for_transfer_completion(), with an exception that carries the content of the first failure (which of them
-// fails depends on the order of the failure and the pull of the WAL file). The marker file remains
-TEST_F(datastore_remote_recovery_test, startup_fails_if_the_listing_of_the_blob_directory_fails) {
+// A failure of the listing of the blob directory cancels the transfer. If it occurs while ready() is waiting for a
+// WAL file, ready() fails with an exception that carries the content of the first failure. The marker file remains
+TEST_F(datastore_remote_recovery_test, ready_fails_if_the_listing_of_the_blob_directory_fails) {
     create_source();
     use_remote_recovery_mode();
+    // hold the pull of the WAL file. ready() cannot end before the cancellation by the failure of the listing
+    control_.hold_pull(wal_file);
     control_.fail_list_files("blob", "injected listing failure");
     start_datastore();
 
     try {
         datastore_->ready();
+        FAIL() << "ready() did not throw";
+    } catch (limestone_exception const& e) {
+        std::string const message = e.what();
+        EXPECT_NE(message.find("injected listing failure"), std::string::npos) << message;
+    }
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
+}
+
+// If the listing of the blob directory fails after ready() returns, wait_for_transfer_completion() fails with an
+// exception that carries the content of the first failure. The marker file remains
+TEST_F(datastore_remote_recovery_test, wait_for_transfer_completion_fails_if_the_listing_of_the_blob_directory_fails) {
+    create_source();
+    use_remote_recovery_mode();
+    control_.hold_list_files("blob");
+    control_.fail_list_files("blob", "injected listing failure");
+    start_datastore();
+    // ready() does not wait for the listing of the blob directory
+    datastore_->ready();
+
+    control_.release_list_files("blob");
+
+    try {
         datastore_->wait_for_transfer_completion();
-        FAIL() << "neither ready() nor wait_for_transfer_completion() threw";
+        FAIL() << "wait_for_transfer_completion() did not throw";
     } catch (limestone_exception const& e) {
         std::string const message = e.what();
         EXPECT_NE(message.find("injected listing failure"), std::string::npos) << message;
