@@ -1096,8 +1096,10 @@ private:
     // compacted WAL file to transfer
     std::optional<std::uint64_t> remote_compacted_file_size_{};
 
-    // the state of the completion of the remote recovery
-    limestone::internal::remote_recovery_completion remote_recovery_completion_{};
+    // the state of the completion of the remote recovery. The cursors obtained from a snapshot also hold it, so
+    // it is shared by shared_ptr
+    std::shared_ptr<limestone::internal::remote_recovery_completion> remote_recovery_completion_{
+        std::make_shared<limestone::internal::remote_recovery_completion>()};
 
     // the thread that processes the completion of the remote recovery. stop_remote_recovery() waits for it to end
     std::thread remote_recovery_completion_thread_{};

@@ -1228,7 +1228,7 @@ void datastore_impl::remove_blob_list_file(boost::filesystem::path const& locati
 
 std::vector<limestone::internal::remote_file_entry> datastore_impl::begin_remote_recovery(
     boost::filesystem::path const& location) {
-    remote_recovery_completion_.begin();
+    remote_recovery_completion_->begin();
 
     // verify that the log directory does not exist or is empty. The existing files are neither overwritten nor
     // mixed with the transferred files
@@ -1421,21 +1421,21 @@ void datastore_impl::run_remote_recovery_completion(boost::filesystem::path cons
     if (! remote_recovery_->wait_until_finished()) {
         std::string const message = remote_transfer_cancellation_message();
         LOG_LP(INFO) << "the remote recovery ends without completing: " << message;
-        remote_recovery_completion_.fail(message);
+        remote_recovery_completion_->fail(message);
         return;
     }
     try {
         complete_remote_recovery(location, scan);
     } catch (std::exception const& e) {
         LOG_LP(ERROR) << "The completion of the remote recovery failed: " << e.what();
-        remote_recovery_completion_.fail(e.what());
+        remote_recovery_completion_->fail(e.what());
         return;
     } catch (...) {
         LOG_LP(ERROR) << "The completion of the remote recovery failed: unknown exception";
-        remote_recovery_completion_.fail("unknown exception");
+        remote_recovery_completion_->fail("unknown exception");
         return;
     }
-    remote_recovery_completion_.complete();
+    remote_recovery_completion_->complete();
     LOG_LP(INFO) << "the remote recovery has completed";
 }
 
@@ -1477,7 +1477,7 @@ void datastore_impl::complete_remote_recovery(boost::filesystem::path const& loc
 }
 
 void datastore_impl::wait_for_remote_recovery_completion() {
-    const std::optional<std::string> failure_cause = remote_recovery_completion_.wait();
+    const std::optional<std::string> failure_cause = remote_recovery_completion_->wait();
     if (failure_cause.has_value()) {
         LOG_AND_THROW_EXCEPTION("the remote recovery did not complete: " + failure_cause.value());
     }
@@ -1494,7 +1494,7 @@ void datastore_impl::stop_remote_recovery() {
     }
     // if it is stopped before the thread that processes the completion is started (before ready()), the failure
     // is recorded here. It changes nothing if the completion or a failure has been recorded
-    remote_recovery_completion_.fail("the remote recovery was stopped before it completed");
+    remote_recovery_completion_->fail("the remote recovery was stopped before it completed");
 }
 
 limestone::internal::remote_recovery* datastore_impl::get_remote_recovery() const noexcept {
