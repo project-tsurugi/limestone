@@ -46,7 +46,7 @@ void remote_recovery_completion::fail(std::string cause) {
 std::optional<std::string> remote_recovery_completion::wait() {
     std::unique_lock<std::mutex> lock(mutex_);
     // it waits on the condition variable only while in progress. After the completion, it only reads the state and
-    // returns (it is called on every call of switch_epoch(), so nothing more is done after the completion)
+    // returns (it is called every time a cursor reaches the end, so nothing more is done after the completion)
     while (state_ == state::in_progress) {
         changed_.wait(lock);
     }

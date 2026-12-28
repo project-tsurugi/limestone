@@ -144,8 +144,9 @@ public:
      * @brief Waits until the transfer of all the files of the remote recovery, and the processing of its
      * completion after that, end.
      * @details If the datastore was started with the remote recovery, the caller must call this function after
-     * ready() and before switch_epoch(). It returns at once if the transfer and the processing of its completion
-     * have ended.
+     * ready(), and before using the functions that must not be used until this function returns (see the
+     * description of each function). The snapshot can be read before this function is called. It returns at once
+     * if the transfer and the processing of its completion have ended.
      * The completion is processed even if this function is not called.
      * If the datastore was not started with the remote recovery, it returns without doing anything.
      * @exception limestone_exception if the transfer, or the processing of its completion, fails, or if shutdown()
@@ -199,13 +200,8 @@ public:
 
     /**
      * @brief change the current epoch ID
-     * @details If the datastore was started with the remote recovery and this function is called after ready()
-     * and before the transfer of the files and the processing of its completion end, it waits until they end, and
-     * then changes the epoch.
      * @param new epoch id which must be greater than current epoch ID.
      * @exception limestone_io_exception Thrown if an I/O error occurs.
-     * @exception limestone_exception if the transfer, or the processing of its completion, that it waits for
-     * fails, or if shutdown() is called before the transfer ends
      * @note Currently, this function does not throw an exception but logs the error and aborts the process.
      *       However, throwing an exception is the intended behavior, and this will be restored in future versions.
      *       Therefore, callers of this API must handle the exception properly as per the original design.
@@ -251,8 +247,9 @@ public:
      * @return the future of void, which allows get() after the transition to the stop preparation state.
      * @attention this function must not be called while ready() is running.
      * @attention if the datastore was started with the remote recovery and this function is called before the
-     * transfer of the files ends, the remote recovery fails. The calls of wait_for_transfer_completion() and
-     * switch_epoch() fail, both the ones that are waiting and the ones made after that.
+     * transfer of the files ends, the remote recovery fails. The calls of wait_for_transfer_completion(), and the
+     * calls of cursor::next() that have reached the end, fail, both the ones that are waiting and the ones made
+     * after that.
      */
     std::future<void> shutdown() noexcept;
 

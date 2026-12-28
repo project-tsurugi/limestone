@@ -1425,111 +1425,26 @@ TEST_F(datastore_remote_recovery_test, cursor_waiting_at_the_end_fails_if_shutdo
     EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
 }
 
-// Even if the upper layer does not call wait_for_transfer_completion(), switch_epoch() neither returns nor
-// advances the epoch until the transfer of the BLOB files and the processing of the completion end. A call after
-// the completion does not wait
-TEST_F(datastore_remote_recovery_test, switch_epoch_waits_for_the_completion) {
-    create_source();
-    use_remote_recovery_mode();
-    control_.hold_pull(blob_file);
-    start_datastore();
-    datastore_->ready();
-    std::uint64_t const epoch_before = datastore_->epoch_id_switched();
-
-    std::future<void> switched =
-        std::async(std::launch::async, [this] { datastore_->switch_epoch(epoch_after_source); });
-    EXPECT_TRUE(control_.wait_for_pull_start(blob_file, wait_limit));
-    EXPECT_EQ(switched.wait_for(wait_check_time), std::future_status::timeout);
-    EXPECT_EQ(datastore_->epoch_id_switched(), epoch_before);
-    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
-
-    control_.release_pull(blob_file);
-
-    ASSERT_EQ(switched.wait_for(wait_limit), std::future_status::ready);
-    switched.get();
-    EXPECT_EQ(datastore_->epoch_id_switched(), epoch_after_source);
-    EXPECT_FALSE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
-    datastore_->switch_epoch(epoch_after_source + 1);
-    EXPECT_EQ(datastore_->epoch_id_switched(), epoch_after_source + 1);
-}
-
-// If the pull of a BLOB file fails, switch_epoch() fails with an exception that carries the content of the first
-// failure, and does not advance the epoch
-TEST_F(datastore_remote_recovery_test, switch_epoch_fails_with_the_cause_if_a_pull_fails) {
-    create_source();
-    use_remote_recovery_mode();
-    // hold the pull, and make it fail after ready() returns (if it failed during ready(), ready() would fail)
-    control_.hold_pull(blob_file);
-    control_.fail_pull(blob_file, "injected pull failure");
-    start_datastore();
-    datastore_->ready();
-    ASSERT_TRUE(control_.wait_for_pull_start(blob_file, wait_limit));
-    std::uint64_t const epoch_before = datastore_->epoch_id_switched();
-
-    control_.release_pull(blob_file);
-
-    try {
-        datastore_->switch_epoch(epoch_after_source);
-        FAIL() << "switch_epoch() did not throw";
-    } catch (limestone_exception const& e) {
-        std::string const message = e.what();
-        EXPECT_NE(message.find("injected pull failure"), std::string::npos) << message;
-    }
-    EXPECT_EQ(datastore_->epoch_id_switched(), epoch_before);
-    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
-}
-
-// If shutdown() is called, switch_epoch() waiting for the completion of the transfer fails as a cancellation by a
-// request to stop. switch_epoch() after that fails in the same way
-TEST_F(datastore_remote_recovery_test, switch_epoch_fails_if_shutdown_is_called_during_the_transfer) {
+// switch_epoch() advances the epoch without waiting, even during the transfer
+TEST_F(datastore_remote_recovery_test, switch_epoch_during_the_transfer_does_not_wait) {
     create_source();
     use_remote_recovery_mode();
     control_.hold_pull(blob_file);
     start_datastore();
     datastore_->ready();
     ASSERT_TRUE(control_.wait_for_pull_start(blob_file, wait_limit));
-
-    std::future<void> switched =
-        std::async(std::launch::async, [this] { datastore_->switch_epoch(epoch_after_source); });
-    EXPECT_EQ(switched.wait_for(wait_check_time), std::future_status::timeout);
-
-    datastore_->shutdown();
-
-    ASSERT_EQ(switched.wait_for(wait_limit), std::future_status::ready);
-    try {
-        switched.get();
-        FAIL() << "switch_epoch() did not throw";
-    } catch (limestone_exception const& e) {
-        std::string const message = e.what();
-        EXPECT_NE(message.find("cancelled by a stop request"), std::string::npos) << message;
-    }
-    try {
-        datastore_->switch_epoch(epoch_after_source);
-        FAIL() << "switch_epoch() did not throw";
-    } catch (limestone_exception const& e) {
-        std::string const message = e.what();
-        EXPECT_NE(message.find("cancelled by a stop request"), std::string::npos) << message;
-    }
-    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
-}
-
-// switch_epoch() before ready() returns without waiting for the completion of the transfer (the processing of the
-// completion starts after ready())
-TEST_F(datastore_remote_recovery_test, switch_epoch_before_ready_does_not_wait) {
-    create_source();
-    use_remote_recovery_mode();
-    control_.hold_pull(blob_file);
-    start_datastore();
 
     std::future<void> switched =
         std::async(std::launch::async, [this] { datastore_->switch_epoch(epoch_after_source); });
     std::future_status const status = switched.wait_for(wait_limit);
     std::uint64_t const epoch_switched = datastore_->epoch_id_switched();
+    bool const marker_exists = boost::filesystem::exists(remote_recovery_marker::path_in(log_dir()));
     // end the wait, so that the test ends even if the call is waiting
     datastore_->shutdown();
 
     EXPECT_EQ(status, std::future_status::ready);
     EXPECT_EQ(epoch_switched, epoch_after_source);
+    EXPECT_TRUE(marker_exists);
 }
 
 // After the completion, the log directory has only the files transferred from the source server, and the snapshot

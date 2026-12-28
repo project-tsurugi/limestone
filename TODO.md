@@ -475,6 +475,19 @@ clang-tidy は警告 0 件 (99 ファイル)。変更した行のカバレッジ
       switch_epoch() を呼ぶ。このため、いまの上位では、復元が、転送の完了の後に始まり、起動の時間は、転送と
       復元の合計になる (結果は正しい)。復元と転送を並行させるには、上位が、最初の switch_epoch() の呼び出しを、
       復元の後へ移す必要がある (8-10 の結合確認で、起動の時間を見る)。
+      メモ (2026-12-28): 待つ場所を、switch_epoch() から、cursor の終端へ移した。上位は、ready() の直後、
+      インデックスの復元の前に switch_epoch() を呼ぶので、switch_epoch() で待つと、復元と転送が並行しない。
+      cursor::next() が、返すエントリがなくなったときに、false を返す前に、完了まで待つ。転送の失敗と
+      shutdown() では、例外で抜ける (入口が abort にする)。switch_epoch() は、待たない (この作業の前の動作に
+      戻した)。上位は、snapshot を終端まで読むので、上位を変えなくても、復元と転送が並行し、復元が終わる
+      時点で、転送も終わっている。起動の時間は、ほぼ、復元と転送の長いほうになる (cursor の終端より後の、
+      上位の処理だけが、転送の後になる)。完了の状態 (remote_recovery_completion) は、snapshot を通して
+      cursor へ渡し、shared_ptr で共有する。
+      失敗の入口は、switch_epoch() が外れて、4 つになった (コンストラクタ、ready()、cursor::next()、
+      wait_for_transfer_completion())。
+      止めないもの: snapshot を終端まで読まず、API も呼ばずに、転送の途中にトランザクションを始める上位。
+      公開ヘッダの契約 (転送が終わるまで log_channel を使わない) の違反である。インデックスの復元の前に
+      トランザクションを始める上位は、通常の起動でも正しく動かないので、limestone では扱わない。
       メモ (2026-12-25): begin_backup() の検査 (転送の完了の前のバックアップの開始を、遅らせるか、失敗させる) は、
       M1 では入れない。申し送りの文書 (instant-recovery-r6r9-carryover-notes.md) の事項 6 に記録した。M1 では、
       公開ヘッダに制限を書く (8-9-4)。
@@ -494,6 +507,9 @@ clang-tidy は警告 0 件 (99 ファイル)。変更した行のカバレッジ
       制限を受ける API として説明を足したもの: log_channel (クラスの説明と begin_session())、
       acquire_blob_pool()、generate_reference_tag()、get_blob_file()、switch_available_boundary_version()、
       begin_backup() の 2 つ、restore() の 2 つ。
+      メモ (2026-12-28): 8-9-3 の変更 (待つ場所を cursor の終端へ移した) に合わせて、直した。
+      wait_for_transfer_completion() を呼ぶ時点は、「switch_epoch() の前」でなく、「制限を受ける API を使う前」と
+      書く。switch_epoch() から、待ちの説明と例外を消した。cursor::next() に、終端での待ちと例外を書いた。
 - [x] 8-9-5 結果の同一性と、失敗のテスト (6 節): リモートからのリカバリの後のログディレクトリが、起点と
       同じファイルを持つ。スナップショットファイルが、通常の起動のものと一致する。失敗で、5 つの入口の
       どれかが abort し、マーカーファイルが残り、その後の起動が失敗する。
