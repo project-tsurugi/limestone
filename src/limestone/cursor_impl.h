@@ -181,7 +181,9 @@ public:
 
     /**
      * @brief Sets the state of the completion of the remote recovery.
-     * @param completion the state of the completion of the remote recovery. May be nullptr
+     * @details Once it is set, when no entry is left to return, next() waits until the state becomes completed or
+     * failed, before returning false.
+     * @param completion the state of the completion of the remote recovery. If nullptr, next() does not wait
      */
     void set_remote_recovery_completion(std::shared_ptr<remote_recovery_completion> completion) noexcept;
 
@@ -216,7 +218,7 @@ private:
     /// the end key of the current region. When an entry at or above it is reached, the current region of that file
     /// has been read to its end. If none, the file is read up to the end position of the region
     std::optional<std::string> end_key_{};
-    /// the state of the completion of the remote recovery. May be nullptr
+    /// the state of the completion of the remote recovery. If nullptr, next() does not wait at the end
     std::shared_ptr<remote_recovery_completion> remote_recovery_completion_{};
 
     /**
@@ -228,6 +230,13 @@ private:
      * @throws limestone_io_exception if reading fails
      */
     bool acquire_next_range();
+
+    /**
+     * @brief Waits until the state of the completion of the remote recovery becomes completed or failed, if the
+     *        state is set.
+     * @throws limestone_exception if the state is failed
+     */
+    void wait_for_remote_recovery_completion() const;
 
 protected:
     void close() override;

@@ -271,6 +271,11 @@ bool cursor_impl::next() {
                 continue;
             }
             DVLOG_LP(log_trace) << "Both snapshot and compacted streams are closed";
+            // in the remote recovery, wait until the transfer and the processing of its completion end, before
+            // returning the end. Even if the upper layer does not call wait_for_transfer_completion(), the commits
+            // of updates do not start before the transfer is known to have succeeded, as long as the upper layer
+            // starts transactions after it has read the snapshot to the end
+            wait_for_remote_recovery_completion();
             return false;
         }
 
@@ -312,6 +317,16 @@ bool cursor_impl::next() {
 }
 
 
+
+void cursor_impl::wait_for_remote_recovery_completion() const {
+    if (! remote_recovery_completion_) {
+        return;
+    }
+    std::optional<std::string> const failure_cause = remote_recovery_completion_->wait();
+    if (failure_cause.has_value()) {
+        LOG_AND_THROW_EXCEPTION("the remote recovery did not complete: " + failure_cause.value());
+    }
+}
 
 bool cursor_impl::acquire_next_range() {
     if (! allocator_ || ! snapshot_.reader.has_value()) {

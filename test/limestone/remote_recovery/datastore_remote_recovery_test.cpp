@@ -1285,7 +1285,12 @@ TEST_F(datastore_remote_recovery_test, compaction_worker_starts_at_the_completio
     datastore_->ready();
     ASSERT_TRUE(control_.wait_for_pull_start(blob_file, wait_limit));
 
-    EXPECT_FALSE(read_all_with_cursor().empty());
+    {
+        std::unique_ptr<limestone::api::snapshot> const snapshot = datastore_->get_snapshot();
+        std::unique_ptr<limestone::api::cursor> const cursor = snapshot->get_cursor();
+        // read only the first entry, because reading to the end would wait for the completion of the transfer
+        EXPECT_TRUE(cursor->next());
+    }
     EXPECT_FALSE(compaction_worker_launched());
 
     control_.release_pull(blob_file);
@@ -1308,6 +1313,116 @@ TEST_F(datastore_remote_recovery_test, compaction_worker_starts_at_the_release_o
     EXPECT_FALSE(read_all_with_cursor().empty());
 
     EXPECT_TRUE(compaction_worker_launched());
+}
+
+// Even if the upper layer does not call wait_for_transfer_completion(), after the partitioned cursors have
+// returned all the entries, next() does not return until the transfer of the BLOB files and the processing of the
+// completion end. When they end, it returns false
+TEST_F(datastore_remote_recovery_test, partitioned_cursors_wait_for_the_completion_at_the_end) {
+    create_source();
+    use_remote_recovery_mode();
+    control_.hold_pull(blob_file);
+    start_datastore();
+    datastore_->ready();
+
+    std::future<std::map<std::string, std::string>> read =
+        std::async(std::launch::async, [this] { return read_all_with_partitioned_cursors(2); });
+    EXPECT_TRUE(control_.wait_for_pull_start(blob_file, wait_limit));
+    // what is verified is that reading the snapshot to the end does not finish. It is not verified directly that
+    // the reading is stopped in next() at the end (this source has no file that is read while it is being
+    // transferred, so there is no other place to stop)
+    EXPECT_EQ(read.wait_for(wait_check_time), std::future_status::timeout);
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
+
+    control_.release_pull(blob_file);
+
+    ASSERT_EQ(read.wait_for(wait_limit), std::future_status::ready);
+    std::map<std::string, std::string> const expected{{"key", "value"}};
+    EXPECT_EQ(read.get(), expected);
+    EXPECT_FALSE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
+    // a cursor obtained after the completion does not wait
+    EXPECT_EQ(read_all_with_cursor(), expected);
+}
+
+// After a cursor of a snapshot obtained by shared_snapshot() has returned all the entries, next() does not return
+// either until the transfer of the BLOB files and the processing of the completion end
+TEST_F(datastore_remote_recovery_test, cursor_of_a_shared_snapshot_waits_for_the_completion_at_the_end) {
+    create_source();
+    use_remote_recovery_mode();
+    control_.hold_pull(blob_file);
+    start_datastore();
+    datastore_->ready();
+    std::shared_ptr<limestone::api::snapshot> const snapshot = datastore_->shared_snapshot();
+    std::unique_ptr<limestone::api::cursor> const cursor = snapshot->get_cursor();
+
+    std::future<std::map<std::string, std::string>> read =
+        std::async(std::launch::async, [&cursor] { return read_all(*cursor); });
+    EXPECT_TRUE(control_.wait_for_pull_start(blob_file, wait_limit));
+    // what is verified is that reading the snapshot to the end does not finish. It is not verified directly that
+    // the reading is stopped in next() at the end (this source has no file that is read while it is being
+    // transferred, so there is no other place to stop)
+    EXPECT_EQ(read.wait_for(wait_check_time), std::future_status::timeout);
+
+    control_.release_pull(blob_file);
+
+    ASSERT_EQ(read.wait_for(wait_limit), std::future_status::ready);
+    std::map<std::string, std::string> const expected{{"key", "value"}};
+    EXPECT_EQ(read.get(), expected);
+    EXPECT_FALSE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
+}
+
+// If the pull of a BLOB file fails, the cursor fails, after it has returned all the entries, with an exception
+// that carries the content of the first failure
+TEST_F(datastore_remote_recovery_test, cursor_fails_at_the_end_with_the_cause_if_a_pull_fails) {
+    create_source();
+    use_remote_recovery_mode();
+    // hold the pull, and make it fail after ready() returns (if it failed during ready(), ready() would fail)
+    control_.hold_pull(blob_file);
+    control_.fail_pull(blob_file, "injected pull failure");
+    start_datastore();
+    datastore_->ready();
+    ASSERT_TRUE(control_.wait_for_pull_start(blob_file, wait_limit));
+
+    control_.release_pull(blob_file);
+
+    try {
+        std::map<std::string, std::string> const entries = read_all_with_cursor();
+        FAIL() << "next() did not throw. entries = " << entries.size();
+    } catch (limestone_exception const& e) {
+        std::string const message = e.what();
+        EXPECT_NE(message.find("injected pull failure"), std::string::npos) << message;
+    }
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
+}
+
+// If shutdown() is called, a cursor waiting at the end for the completion of the transfer fails as a cancellation
+// by a request to stop
+TEST_F(datastore_remote_recovery_test, cursor_waiting_at_the_end_fails_if_shutdown_is_called_during_the_transfer) {
+    create_source();
+    use_remote_recovery_mode();
+    control_.hold_pull(blob_file);
+    start_datastore();
+    datastore_->ready();
+    ASSERT_TRUE(control_.wait_for_pull_start(blob_file, wait_limit));
+
+    std::future<std::map<std::string, std::string>> read =
+        std::async(std::launch::async, [this] { return read_all_with_cursor(); });
+    // what is verified is that reading the snapshot to the end does not finish. It is not verified directly that
+    // the reading is stopped in next() at the end (this source has no file that is read while it is being
+    // transferred, so there is no other place to stop)
+    EXPECT_EQ(read.wait_for(wait_check_time), std::future_status::timeout);
+
+    datastore_->shutdown();
+
+    ASSERT_EQ(read.wait_for(wait_limit), std::future_status::ready);
+    try {
+        read.get();
+        FAIL() << "next() did not throw";
+    } catch (limestone_exception const& e) {
+        std::string const message = e.what();
+        EXPECT_NE(message.find("cancelled by a stop request"), std::string::npos) << message;
+    }
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
 }
 
 // Even if the upper layer does not call wait_for_transfer_completion(), switch_epoch() neither returns nor

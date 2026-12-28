@@ -95,7 +95,8 @@ public:
     /**
      * @brief Sets the state of the completion of the remote recovery.
      *
-     * It is passed to the cursors obtained after this call. It must be called before the cursors are obtained.
+     * It is passed to the cursors obtained after this call. When no entry is left to return, those cursors wait
+     * until the state becomes completed or failed. It must be called before the cursors are obtained.
      * @param completion the state of the completion of the remote recovery
      */
     void set_remote_recovery_completion(std::shared_ptr<remote_recovery_completion> completion) noexcept;
@@ -116,7 +117,8 @@ private:
     std::shared_ptr<snapshot_use_marker> use_marker_{};
     /// if set, the compacted WAL file is read as a file being transferred
     std::optional<compacted_file_transfer> compacted_file_transfer_{};
-    /// the state of the completion of the remote recovery, passed to the cursors. May be nullptr
+    /// the state of the completion of the remote recovery, passed to the cursors. If nullptr, the cursors do not
+    /// wait at the end
     std::shared_ptr<remote_recovery_completion> remote_recovery_completion_{};
 };
 

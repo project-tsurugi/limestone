@@ -760,6 +760,7 @@ std::unique_ptr<snapshot> datastore::get_snapshot() const {
     std::unique_ptr<snapshot> result(new snapshot(location_, clear_storage, impl_->get_current_compacted_file_name(),
                                                   impl_->get_locator_settings().region_records));
     result->pimpl->set_use_marker(impl_->create_snapshot_use_marker());
+    // in the remote recovery, the cursors wait at the end until the transfer and the processing of its completion end
     result->pimpl->set_remote_recovery_completion(impl_->get_remote_recovery_completion());
     // in the remote recovery, if the compacted WAL file is being transferred, the cursors read what has arrived
     std::optional<limestone::internal::compacted_file_transfer> transfer = impl_->get_compacted_file_transfer();
@@ -774,6 +775,7 @@ std::shared_ptr<snapshot> datastore::shared_snapshot() const {
     std::shared_ptr<snapshot> result(new snapshot(location_, clear_storage, impl_->get_current_compacted_file_name(),
                                                   impl_->get_locator_settings().region_records));
     result->pimpl->set_use_marker(impl_->create_snapshot_use_marker());
+    // in the remote recovery, the cursors wait at the end until the transfer and the processing of its completion end
     result->pimpl->set_remote_recovery_completion(impl_->get_remote_recovery_completion());
     // in the remote recovery, if the compacted WAL file is being transferred, the cursors read what has arrived
     std::optional<limestone::internal::compacted_file_transfer> transfer = impl_->get_compacted_file_transfer();
