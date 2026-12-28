@@ -162,6 +162,14 @@ public:
     void disconnect();
 
     /**
+     * @brief Closes the list file of the BLOB files. It does not remove the file.
+     * @details It must be called after the whole transfer has completed successfully (after wait_until_finished()
+     * returned true). If it is called before that, it writes a FATAL log and aborts. The second and later calls
+     * do nothing.
+     */
+    void close_blob_list_file();
+
+    /**
      * @brief Waits until the pulls of all the locator files succeed.
      * @details It must be called after start_pulls(). It returns at once if there is no locator file to transfer.
      * @return true if all of them have succeeded, false if the transfer is cancelled before that
@@ -232,7 +240,7 @@ private:
     /// read cursors read it. It is shared with the cursors, and held by shared_ptr so that the cursors can read it
     /// even if this object is destroyed first
     std::shared_ptr<std::atomic<file_write_state>> compacted_file_state_;
-    /// Created by start_blob_listing(). It does not change after that
+    /// Created by start_blob_listing() and destroyed by close_blob_list_file(). It does not change in between
     std::unique_ptr<blob_list_file> blob_list_file_{};
 
     mutable std::mutex mutex_{};

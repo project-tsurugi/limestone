@@ -217,6 +217,17 @@ public:
     std::atomic_bool throw_in_pread_{false};
 };
 
+// Counts the calls of fclose()
+class fclose_counting_file_operations : public real_file_operations {
+public:
+    int fclose(FILE* stream) override {
+        ++fclose_count_;
+        return real_file_operations::fclose(stream);
+    }
+
+    std::atomic_int fclose_count_{0};
+};
+
 const boost::filesystem::path epoch_file{"epoch"};
 const boost::filesystem::path manifest_file{"limestone-manifest.json"};
 const boost::filesystem::path wal_a{"pwal_0000.0001"};
@@ -1112,6 +1123,31 @@ TEST_F(remote_recovery_test, disconnect_throws_if_the_disconnection_fails) {
 
     EXPECT_FALSE(recovery.cancelled());
     EXPECT_FALSE(recovery.failure().has_value());
+}
+
+// close_blob_list_file() after the transfer has completed successfully closes the list file of the BLOB files. It
+// does not remove the file. The second call and the destruction after that do not close it again
+TEST_F(remote_recovery_test, close_blob_list_file_closes_the_list_file_after_the_transfer_completes) {
+    write_all_source_files();
+    fclose_counting_file_operations ops{};
+    boost::filesystem::path const list_file =
+        log_dir() / "blob" / std::string(remote_recovery::blob_list_file_name);
+    {
+        remote_recovery recovery(std::move(owned_client_), log_dir(), ops, registry_);
+        recovery.connect();
+        recovery.start_blob_listing();
+        recovery.start_pulls(all_targets(), large_capacity);
+        ASSERT_TRUE(recovery.wait_until_finished());
+        int const count_before = ops.fclose_count_.load();
+
+        recovery.close_blob_list_file();
+
+        EXPECT_EQ(ops.fclose_count_.load(), count_before + 1);
+        EXPECT_TRUE(boost::filesystem::exists(list_file));
+        recovery.close_blob_list_file();
+        EXPECT_EQ(ops.fclose_count_.load(), count_before + 1);
+    }
+    EXPECT_EQ(ops.fclose_count_.load(), 1);
 }
 
 // disconnect() before the transfer completes aborts with a FATAL log.

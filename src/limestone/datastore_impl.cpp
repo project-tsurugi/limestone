@@ -1415,6 +1415,15 @@ void datastore_impl::run_remote_recovery_completion(boost::filesystem::path cons
     pthread_setname_np(pthread_self(), "lstone_rr_done");
     // no exception leaves this thread. A failure is recorded in the state of the completion, and the waiting side
     // (a thread the upper layer called on) turns it into an exception
+
+    // a cancellation of the transfer is not treated as an error here. If a failure of a pull caused it, the thread
+    // that failed has already written an ERROR log there. If a stop request caused it, it is not an error
+    if (! remote_recovery_->wait_until_finished()) {
+        std::string const message = remote_transfer_cancellation_message();
+        LOG_LP(INFO) << "the remote recovery ends without completing: " << message;
+        remote_recovery_completion_.fail(message);
+        return;
+    }
     try {
         complete_remote_recovery(location, scan);
     } catch (std::exception const& e) {
@@ -1432,10 +1441,10 @@ void datastore_impl::run_remote_recovery_completion(boost::filesystem::path cons
 
 void datastore_impl::complete_remote_recovery(boost::filesystem::path const& location,
                                               blob_gc_startup_scan const& scan) {
-    if (! remote_recovery_->wait_until_finished()) {
-        LOG_AND_THROW_EXCEPTION(remote_transfer_cancellation_message());
-    }
     remote_recovery_->disconnect();
+    // close the list file before removing it. Removing it while it is open removes only its name, and its space is
+    // not released until it is closed
+    remote_recovery_->close_blob_list_file();
     remove_blob_list_file(location);
 
     // fsync the directories that contain the received files. pull() fsyncs the content of a file but not its

@@ -1127,8 +1127,16 @@ TEST_F(datastore_remote_recovery_test, completion_fsyncs_the_directories_before_
 TEST_F(datastore_remote_recovery_test, completion_starts_the_scans_of_the_blob_file_gc) {
     create_source_with_an_unreferenced_blob();
     use_remote_recovery_mode();
+    boost::filesystem::path const unreferenced_blob =
+        boost::filesystem::relative(blob_path_in_log_dir(1), log_dir());
+    control_.hold_pull(unreferenced_blob);
     start_datastore_with_blob_gc(true);
     datastore_->ready();
+    ASSERT_TRUE(control_.wait_for_pull_start(unreferenced_blob, wait_limit));
+    // if the scans were started in ready(), they would end here without seeing the BLOB file of ID 1, and the
+    // file would remain
+    datastore_->wait_for_blob_file_garbace_collector();
+    control_.release_pull(unreferenced_blob);
 
     datastore_->wait_for_transfer_completion();
     datastore_->wait_for_blob_file_garbace_collector();

@@ -289,7 +289,8 @@ public:
      * @brief Stops the background threads of the remote recovery (the threads of the transfer and the thread that
      *        processes the completion) and waits for them to end. Does nothing if the remote recovery has not
      *        been begun.
-     * @details If it is called before the completion, the remote recovery is recorded as failed.
+     * @details If it is called before the transfer ends, the remote recovery is recorded as failed. If the
+     * transfer has ended, it waits for the processing of the completion to end.
      */
     void stop_remote_recovery();
 
@@ -870,9 +871,10 @@ private:
 
     /**
      * @brief Does the steps of the processing of the completion of the remote recovery, in order.
+     * @details It must be called after the whole transfer has completed successfully.
      * @param location the log directory
      * @param scan the values with which the scans of the BLOB file GC are started
-     * @throws limestone_exception if the transfer was cancelled, or if the disconnection fails
+     * @throws limestone_exception if the disconnection fails
      * @throws limestone_io_exception if the removal of the list file of the BLOB files, an fsync, or the removal
      *         of the marker file fails
      */

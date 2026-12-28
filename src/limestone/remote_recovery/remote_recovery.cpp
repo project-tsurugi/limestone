@@ -220,6 +220,19 @@ void remote_recovery::disconnect() {
     }
 }
 
+void remote_recovery::close_blob_list_file() {
+    {
+        std::scoped_lock<std::mutex> const lock(mutex_);
+        // the list file is read by the pull threads and by the cancellation of the transfer. Neither of them
+        // runs after the transfer has completed successfully
+        bool const completed = pulls_started_ && running_threads_ == 0 && ! cancelled_;
+        if (! completed) {
+            LOG_LP(FATAL) << "close_blob_list_file() is called before the transfer completes";
+        }
+    }
+    blob_list_file_.reset();
+}
+
 bool remote_recovery::wait_for_locator_files() {
     std::unique_lock<std::mutex> lock(mutex_);
     pull_progressed_.wait(lock, [this] { return remaining_locator_files_ == 0 || cancelled_; });
