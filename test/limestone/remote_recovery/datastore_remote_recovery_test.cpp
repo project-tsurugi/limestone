@@ -1209,6 +1209,31 @@ TEST_F(datastore_remote_recovery_test, wait_for_transfer_completion_fails_if_the
     EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
 }
 
+// If the fsync of a subdirectory of the blob directory in the processing of the completion fails,
+// wait_for_transfer_completion() also fails with an exception. The marker file remains
+TEST_F(datastore_remote_recovery_test, wait_for_transfer_completion_fails_if_the_fsync_of_a_blob_subdirectory_fails) {
+    create_source();
+    use_remote_recovery_mode();
+    use_recording_file_operations();
+    control_.hold_pull(blob_file);
+    start_datastore();
+    datastore_->ready();
+    ASSERT_TRUE(control_.wait_for_pull_start(blob_file, wait_limit));
+    boost::filesystem::path const subdirectory = (log_dir() / blob_file).parent_path();
+    file_ops_.fail_fsync_of(subdirectory);
+
+    control_.release_pull(blob_file);
+
+    try {
+        datastore_->wait_for_transfer_completion();
+        FAIL() << "wait_for_transfer_completion() did not throw";
+    } catch (limestone_exception const& e) {
+        std::string const message = e.what();
+        EXPECT_NE(message.find("fail to fsync directory: " + subdirectory.string()), std::string::npos) << message;
+    }
+    EXPECT_TRUE(boost::filesystem::exists(remote_recovery_marker::path_in(log_dir())));
+}
+
 // If shutdown() is called in the middle of the transfer, wait_for_transfer_completion() after that fails as a
 // cancellation by a request to stop. The marker file remains
 TEST_F(datastore_remote_recovery_test, wait_for_transfer_completion_fails_after_shutdown_during_the_transfer) {
