@@ -286,6 +286,14 @@ public:
     void wait_for_remote_recovery_completion();
 
     /**
+     * @brief Returns the state of the completion of the remote recovery.
+     * @details If the startup is not the remote recovery, the state stays not applicable.
+     * @return the state of the completion. Never nullptr
+     */
+    [[nodiscard]] std::shared_ptr<limestone::internal::remote_recovery_completion> get_remote_recovery_completion()
+        const noexcept;
+
+    /**
      * @brief Stops the background threads of the remote recovery (the threads of the transfer and the thread that
      *        processes the completion) and waits for them to end. Does nothing if the remote recovery has not
      *        been begun.
@@ -1098,7 +1106,7 @@ private:
 
     // the state of the completion of the remote recovery. The cursors obtained from a snapshot also hold it, so
     // it is shared by shared_ptr
-    std::shared_ptr<limestone::internal::remote_recovery_completion> remote_recovery_completion_{
+    const std::shared_ptr<limestone::internal::remote_recovery_completion> remote_recovery_completion_{
         std::make_shared<limestone::internal::remote_recovery_completion>()};
 
     // the thread that processes the completion of the remote recovery. stop_remote_recovery() waits for it to end

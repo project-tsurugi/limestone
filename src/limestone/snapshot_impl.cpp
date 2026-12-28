@@ -45,6 +45,10 @@ void snapshot_impl::set_compacted_file_transfer(compacted_file_transfer transfer
     compacted_file_transfer_ = std::move(transfer);
 }
 
+void snapshot_impl::set_remote_recovery_completion(std::shared_ptr<remote_recovery_completion> completion) noexcept {
+    remote_recovery_completion_ = std::move(completion);
+}
+
 std::unique_ptr<cursor> snapshot_impl::get_cursor() const {
     namespace la = limestone::api;
     boost::filesystem::path snapshot_file = location_ / std::string(la::snapshot::subdirectory_name_) / std::string(la::snapshot::file_name_);
@@ -56,11 +60,12 @@ std::unique_ptr<cursor> snapshot_impl::get_cursor() const {
         boost::filesystem::path compacted_file = location_ / compacted_file_name_.value();
         if (compacted_file_transfer_.has_value()) {
             return cursor_impl::create_cursor(snapshot_file, compacted_file, compacted_file_transfer_->state,
-                                              clear_storage, use_marker_);
+                                              clear_storage, use_marker_, remote_recovery_completion_);
         }
-        return cursor_impl::create_cursor(snapshot_file, compacted_file, clear_storage, use_marker_);
+        return cursor_impl::create_cursor(snapshot_file, compacted_file, clear_storage, use_marker_,
+                                          remote_recovery_completion_);
     }
-    return cursor_impl::create_cursor(snapshot_file, clear_storage, use_marker_);
+    return cursor_impl::create_cursor(snapshot_file, clear_storage, use_marker_, remote_recovery_completion_);
 }
 
 std::vector<std::unique_ptr<limestone::api::cursor>> snapshot_impl::get_partitioned_cursors(std::size_t n) {
@@ -99,9 +104,10 @@ std::vector<std::unique_ptr<limestone::api::cursor>> snapshot_impl::get_partitio
         if (compacted_file_transfer_.has_value()) {
             cursors.push_back(cursor_impl::create_cursor(snapshot_file, compacted_file,
                                                          compacted_file_transfer_->state, clear_storage, allocator,
-                                                         use_marker_));
+                                                         use_marker_, remote_recovery_completion_));
         } else {
-            cursors.push_back(cursor_impl::create_cursor(snapshot_file, compacted_file, clear_storage, allocator, use_marker_));
+            cursors.push_back(cursor_impl::create_cursor(snapshot_file, compacted_file, clear_storage, allocator, use_marker_,
+                                                         remote_recovery_completion_));
         }
     }
     return cursors;

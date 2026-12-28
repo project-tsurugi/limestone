@@ -1483,6 +1483,11 @@ void datastore_impl::wait_for_remote_recovery_completion() {
     }
 }
 
+std::shared_ptr<limestone::internal::remote_recovery_completion> datastore_impl::get_remote_recovery_completion()
+    const noexcept {
+    return remote_recovery_completion_;
+}
+
 void datastore_impl::stop_remote_recovery() {
     if (remote_recovery_) {
         remote_recovery_->stop();

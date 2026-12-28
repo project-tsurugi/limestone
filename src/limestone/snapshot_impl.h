@@ -32,6 +32,7 @@
 #include "compaction_worker_launcher.h"
 #include "locator/locator.h"
 #include "log_entry/file_write_state.h"
+#include "remote_recovery/remote_recovery_completion.h"
 
 namespace limestone::internal {
 
@@ -91,6 +92,14 @@ public:
      */
     void set_compacted_file_transfer(compacted_file_transfer transfer);
 
+    /**
+     * @brief Sets the state of the completion of the remote recovery.
+     *
+     * It is passed to the cursors obtained after this call. It must be called before the cursors are obtained.
+     * @param completion the state of the completion of the remote recovery
+     */
+    void set_remote_recovery_completion(std::shared_ptr<remote_recovery_completion> completion) noexcept;
+
 private:
     /**
      * @brief Reads the locator file of the file.
@@ -107,6 +116,8 @@ private:
     std::shared_ptr<snapshot_use_marker> use_marker_{};
     /// if set, the compacted WAL file is read as a file being transferred
     std::optional<compacted_file_transfer> compacted_file_transfer_{};
+    /// the state of the completion of the remote recovery, passed to the cursors. May be nullptr
+    std::shared_ptr<remote_recovery_completion> remote_recovery_completion_{};
 };
 
 } // namespace limestone::internal

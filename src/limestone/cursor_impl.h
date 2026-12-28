@@ -31,6 +31,7 @@
 #include "log_entry/log_entry_reader.h"
 #include "log_entry/log_entry_view.h"
 #include "region_allocator.h"
+#include "remote_recovery/remote_recovery_completion.h"
 
 namespace limestone::internal {
 
@@ -118,50 +119,72 @@ public:
      * @brief Creates a cursor that reads the snapshot file, and wraps it in api::cursor.
      *        The arguments are the same as those of the constructor with the same arguments.
      * @param marker the marker shared with the snapshot. It is kept until the cursor is destroyed. May be empty
+     * @param completion the state of the completion of the remote recovery. It is passed to
+     *                   set_remote_recovery_completion(). May be nullptr
      */
     static std::unique_ptr<cursor> create_cursor(const boost::filesystem::path& snapshot_file,
                                                   const std::map<limestone::api::storage_id_type, limestone::api::write_version_type>& clear_storage,
-                                                  std::shared_ptr<snapshot_use_marker> marker);
+                                                  std::shared_ptr<snapshot_use_marker> marker,
+                                                  std::shared_ptr<remote_recovery_completion> completion);
     /**
      * @brief Creates a cursor that reads the snapshot file and the compacted file, and wraps it in api::cursor.
      *        The arguments are the same as those of the constructor with the same arguments.
      * @param marker the marker shared with the snapshot. It is kept until the cursor is destroyed. May be empty
+     * @param completion the state of the completion of the remote recovery. It is passed to
+     *                   set_remote_recovery_completion(). May be nullptr
      */
     static std::unique_ptr<cursor> create_cursor(const boost::filesystem::path& snapshot_file, const boost::filesystem::path& compacted_file,
                                                   const std::map<limestone::api::storage_id_type, limestone::api::write_version_type>& clear_storage,
-                                                  std::shared_ptr<snapshot_use_marker> marker);
+                                                  std::shared_ptr<snapshot_use_marker> marker,
+                                                  std::shared_ptr<remote_recovery_completion> completion);
     /**
      * @brief Creates a cursor that reads the whole of the snapshot file and the compacted WAL file being transferred,
      *        and wraps it in api::cursor.
      *        The arguments are the same as those of the constructor with the same arguments.
      * @param marker the marker shared with the snapshot. It is kept until the cursor is destroyed. May be empty
+     * @param completion the state of the completion of the remote recovery. It is passed to
+     *                   set_remote_recovery_completion(). May be nullptr
      */
     static std::unique_ptr<cursor> create_cursor(const boost::filesystem::path& snapshot_file, const boost::filesystem::path& compacted_file,
                                                  file_write_state_function compacted_file_state,
                                                  const std::map<limestone::api::storage_id_type, limestone::api::write_version_type>& clear_storage,
-                                                 std::shared_ptr<snapshot_use_marker> marker);
+                                                 std::shared_ptr<snapshot_use_marker> marker,
+                                                 std::shared_ptr<remote_recovery_completion> completion);
     /**
      * @brief Creates a cursor that reads the regions handed out by the region allocator, and wraps it in api::cursor.
      *        The arguments are the same as those of the constructor with the same arguments.
      * @param marker the marker shared with the snapshot. It is kept until the cursor is destroyed. May be empty
+     * @param completion the state of the completion of the remote recovery. It is passed to
+     *                   set_remote_recovery_completion(). May be nullptr
      */
     static std::unique_ptr<cursor> create_cursor(const boost::filesystem::path& snapshot_file,
                                                  const std::optional<boost::filesystem::path>& compacted_file,
                                                  const std::map<limestone::api::storage_id_type, limestone::api::write_version_type>& clear_storage,
                                                  std::shared_ptr<region_allocator> allocator,
-                                                 std::shared_ptr<snapshot_use_marker> marker);
+                                                 std::shared_ptr<snapshot_use_marker> marker,
+                                                 std::shared_ptr<remote_recovery_completion> completion);
     /**
      * @brief Creates a cursor that reads the regions handed out by the region allocator, and wraps it in api::cursor.
      *        The compacted WAL file is read as a file being transferred. The arguments are the same as those of the
      *        constructor with the same arguments.
      * @param marker the marker shared with the snapshot. It is kept until the cursor is destroyed. May be empty
+     * @param completion the state of the completion of the remote recovery. It is passed to
+     *                   set_remote_recovery_completion(). May be nullptr
      */
     static std::unique_ptr<cursor> create_cursor(const boost::filesystem::path& snapshot_file,
                                                  const std::optional<boost::filesystem::path>& compacted_file,
                                                  file_write_state_function compacted_file_state,
                                                  const std::map<limestone::api::storage_id_type, limestone::api::write_version_type>& clear_storage,
                                                  std::shared_ptr<region_allocator> allocator,
-                                                 std::shared_ptr<snapshot_use_marker> marker);
+                                                 std::shared_ptr<snapshot_use_marker> marker,
+                                                 std::shared_ptr<remote_recovery_completion> completion);
+
+    /**
+     * @brief Sets the state of the completion of the remote recovery.
+     * @param completion the state of the completion of the remote recovery. May be nullptr
+     */
+    void set_remote_recovery_completion(std::shared_ptr<remote_recovery_completion> completion) noexcept;
+
 protected:
     /// The state of reading one file
     struct input_stream {
@@ -193,6 +216,8 @@ private:
     /// the end key of the current region. When an entry at or above it is reached, the current region of that file
     /// has been read to its end. If none, the file is read up to the end position of the region
     std::optional<std::string> end_key_{};
+    /// the state of the completion of the remote recovery. May be nullptr
+    std::shared_ptr<remote_recovery_completion> remote_recovery_completion_{};
 
     /**
      * @brief Asks the allocator for the next region, and if there is one, sets the read ranges of the readers and the

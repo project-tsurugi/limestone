@@ -27,10 +27,12 @@ using limestone::api::write_version_type;
 std::unique_ptr<cursor> cursor_impl::create_cursor(
     const boost::filesystem::path& snapshot_file,
     const std::map<limestone::api::storage_id_type, limestone::api::write_version_type>& clear_storage,
-    std::shared_ptr<snapshot_use_marker> marker) {
+    std::shared_ptr<snapshot_use_marker> marker,
+    std::shared_ptr<remote_recovery_completion> completion) {
 
     auto impl = std::make_unique<cursor_impl>(snapshot_file, clear_storage);
     impl->set_snapshot_use_marker(std::move(marker));
+    impl->set_remote_recovery_completion(std::move(completion));
     return std::unique_ptr<cursor>(new cursor(std::move(impl)));
 }
 
@@ -38,10 +40,12 @@ std::unique_ptr<cursor> cursor_impl::create_cursor(
     const boost::filesystem::path& snapshot_file,
     const boost::filesystem::path& compacted_file,
     const std::map<limestone::api::storage_id_type, limestone::api::write_version_type>& clear_storage,
-    std::shared_ptr<snapshot_use_marker> marker) {
+    std::shared_ptr<snapshot_use_marker> marker,
+    std::shared_ptr<remote_recovery_completion> completion) {
 
     auto impl = std::make_unique<cursor_impl>(snapshot_file, compacted_file, clear_storage);
     impl->set_snapshot_use_marker(std::move(marker));
+    impl->set_remote_recovery_completion(std::move(completion));
     return std::unique_ptr<cursor>(new cursor(std::move(impl)));
 }
 
@@ -50,10 +54,12 @@ std::unique_ptr<cursor> cursor_impl::create_cursor(
     const std::optional<boost::filesystem::path>& compacted_file,
     const std::map<limestone::api::storage_id_type, limestone::api::write_version_type>& clear_storage,
     std::shared_ptr<region_allocator> allocator,
-    std::shared_ptr<snapshot_use_marker> marker) {
+    std::shared_ptr<snapshot_use_marker> marker,
+    std::shared_ptr<remote_recovery_completion> completion) {
 
     std::unique_ptr<cursor_impl> impl = std::make_unique<cursor_impl>(snapshot_file, compacted_file, clear_storage, std::move(allocator));
     impl->set_snapshot_use_marker(std::move(marker));
+    impl->set_remote_recovery_completion(std::move(completion));
     return std::unique_ptr<cursor>(new cursor(std::move(impl)));
 }
 
@@ -62,11 +68,13 @@ std::unique_ptr<cursor> cursor_impl::create_cursor(
     const boost::filesystem::path& compacted_file,
     file_write_state_function compacted_file_state,
     const std::map<limestone::api::storage_id_type, limestone::api::write_version_type>& clear_storage,
-    std::shared_ptr<snapshot_use_marker> marker) {
+    std::shared_ptr<snapshot_use_marker> marker,
+    std::shared_ptr<remote_recovery_completion> completion) {
 
     std::unique_ptr<cursor_impl> impl =
         std::make_unique<cursor_impl>(snapshot_file, compacted_file, std::move(compacted_file_state), clear_storage);
     impl->set_snapshot_use_marker(std::move(marker));
+    impl->set_remote_recovery_completion(std::move(completion));
     return std::unique_ptr<cursor>(new cursor(std::move(impl)));
 }
 
@@ -76,11 +84,13 @@ std::unique_ptr<cursor> cursor_impl::create_cursor(
     file_write_state_function compacted_file_state,
     const std::map<limestone::api::storage_id_type, limestone::api::write_version_type>& clear_storage,
     std::shared_ptr<region_allocator> allocator,
-    std::shared_ptr<snapshot_use_marker> marker) {
+    std::shared_ptr<snapshot_use_marker> marker,
+    std::shared_ptr<remote_recovery_completion> completion) {
 
     std::unique_ptr<cursor_impl> impl = std::make_unique<cursor_impl>(
         snapshot_file, compacted_file, std::move(compacted_file_state), clear_storage, std::move(allocator));
     impl->set_snapshot_use_marker(std::move(marker));
+    impl->set_remote_recovery_completion(std::move(completion));
     return std::unique_ptr<cursor>(new cursor(std::move(impl)));
 }
 
@@ -145,6 +155,10 @@ cursor_impl::cursor_impl(const boost::filesystem::path& snapshot_file,
         // a reader created with a state function does not throw even if the file does not exist; it waits in next()
         compacted_.reader.emplace(*compacted_file, 0, std::move(compacted_file_state));
     }
+}
+
+void cursor_impl::set_remote_recovery_completion(std::shared_ptr<remote_recovery_completion> completion) noexcept {
+    remote_recovery_completion_ = std::move(completion);
 }
 
 void cursor_impl::close() {
